@@ -1,2 +1,12 @@
-// See the Electron documentation for details on how to use preload scripts:
-// https://www.electronjs.org/docs/latest/tutorial/process-model#preload-scripts
+import { contextBridge, ipcRenderer } from 'electron';
+import { IPC_CHANNELS } from './ipc-channels';
+import type { QuickUpdateAPI } from './types/quick-update';
+
+const quickUpdateApi: QuickUpdateAPI = {
+  minimize: () => ipcRenderer.send(IPC_CHANNELS.MINIMIZE),
+  close: () => ipcRenderer.send(IPC_CHANNELS.CLOSE),
+  toggleAlwaysOnTop: () => ipcRenderer.invoke(IPC_CHANNELS.TOGGLE_ALWAYS_ON_TOP),
+  getAlwaysOnTop: () => ipcRenderer.invoke(IPC_CHANNELS.GET_ALWAYS_ON_TOP),
+};
+
+contextBridge.exposeInMainWorld('quickUpdate', quickUpdateApi);
