@@ -5,4 +5,7 @@ export const IPC_CHANNELS = {
   GET_ALWAYS_ON_TOP: 'window:get-always-on-top',
   READ_CLIPBOARD_IMAGE: 'clipboard:read-image',
   WRITE_CLIPBOARD_TEXT: 'clipboard:write-text',
+  LOAD_SESSION: 'session:load',
+  SAVE_SESSION: 'session:save',
+  CLEAR_SESSION: 'session:clear',
 } as const;

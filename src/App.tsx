@@ -16,6 +16,7 @@ const App = () => {
   const [focusUpdateId, setFocusUpdateId] = useState<string | null>(null);
   const {
     session,
+    restoredPreviousSession,
     addUpdate,
     removeUpdate,
     setNote,
@@ -27,6 +28,10 @@ const App = () => {
   useEffect(() => {
     window.quickUpdate.getAlwaysOnTop().then(setPinned);
   }, []);
+
+  useEffect(() => {
+    if (restoredPreviousSession) setToast('Previous session restored.');
+  }, [restoredPreviousSession]);
 
   const dismissToast = useCallback(() => setToast(null), []);
   const clearFocusRequest = useCallback(() => setFocusUpdateId(null), []);
@@ -72,9 +77,9 @@ const App = () => {
     setToast(copied ? 'Summary copied.' : 'Could not copy summary.');
   }, [session.summary]);
 
-  const handleConfirmClear = useCallback(() => {
-    clearSession();
+  const handleConfirmClear = useCallback(async () => {
     setConfirmingClear(false);
+    await clearSession();
     setToast('Session cleared.');
   }, [clearSession]);
 

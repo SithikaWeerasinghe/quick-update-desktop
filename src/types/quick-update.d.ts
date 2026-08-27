@@ -1,3 +1,5 @@
+import type { ClearResult, SaveResult, SessionPayload, SessionState } from './session';
+
 export interface QuickUpdateAPI {
   minimize: () => void;
   close: () => void;
@@ -5,6 +7,9 @@ export interface QuickUpdateAPI {
   getAlwaysOnTop: () => Promise<boolean>;
   readClipboardImage: () => Promise<string | null>;
   writeClipboardText: (text: string) => Promise<boolean>;
+  loadSession: () => Promise<SessionState>;
+  saveSession: (payload: SessionPayload) => Promise<SaveResult>;
+  clearSession: () => Promise<ClearResult>;
 }
 
 declare global {

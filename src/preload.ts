@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { IPC_CHANNELS } from './ipc-channels';
 import type { QuickUpdateAPI } from './types/quick-update';
+import type { SessionPayload } from './types/session';
 
 const quickUpdateApi: QuickUpdateAPI = {
   minimize: () => ipcRenderer.send(IPC_CHANNELS.MINIMIZE),
@@ -10,6 +11,10 @@ const quickUpdateApi: QuickUpdateAPI = {
   readClipboardImage: () => ipcRenderer.invoke(IPC_CHANNELS.READ_CLIPBOARD_IMAGE),
   writeClipboardText: (text: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.WRITE_CLIPBOARD_TEXT, text),
+  loadSession: () => ipcRenderer.invoke(IPC_CHANNELS.LOAD_SESSION),
+  saveSession: (payload: SessionPayload) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SAVE_SESSION, payload),
+  clearSession: () => ipcRenderer.invoke(IPC_CHANNELS.CLEAR_SESSION),
 };
 
 contextBridge.exposeInMainWorld('quickUpdate', quickUpdateApi);

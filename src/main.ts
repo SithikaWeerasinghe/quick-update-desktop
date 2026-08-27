@@ -3,9 +3,24 @@ import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
 import started from 'electron-squirrel-startup';
 import { IPC_CHANNELS } from './ipc-channels';
+import {
+  clearSession,
+  isValidSessionPayload,
+  loadSession,
+  saveSession,
+} from './session-store';
+import type { ClearResult, SaveResult, SessionState } from './types/session';
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
 if (started) {
+  app.quit();
+}
+
+// Only one Quick Update may run at a time: a second instance would share the
+// same session storage as the first and could overwrite the live meeting.
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+
+if (!hasSingleInstanceLock) {
   app.quit();
 }
 
@@ -53,7 +68,11 @@ const createWindow = () => {
     // presses no longer reach mainWindow.webContents — listen on both.
     mainWindow.webContents.on('before-input-event', toggleDevToolsOnF12);
     mainWindow.webContents.on('devtools-opened', () => {
-      mainWindow?.webContents.devToolsWebContents?.on('before-input-event', toggleDevToolsOnF12);
+      const devTools = mainWindow?.webContents.devToolsWebContents;
+      if (!devTools) return;
+      // Re-attaching on every open would stack listeners and cancel itself out.
+      devTools.removeListener('before-input-event', toggleDevToolsOnF12);
+      devTools.on('before-input-event', toggleDevToolsOnF12);
     });
   }
 
@@ -96,10 +115,59 @@ ipcMain.handle(IPC_CHANNELS.WRITE_CLIPBOARD_TEXT, (event, text: unknown) => {
   return true;
 });
 
+ipcMain.handle(IPC_CHANNELS.LOAD_SESSION, async (event): Promise<SessionState> => {
+  if (!isFromMainWindow(event)) return { updates: [], summary: '' };
+
+  try {
+    return await loadSession();
+  } catch (error) {
+    console.warn('[quick-update] Could not load the saved session:', error);
+    return { updates: [], summary: '' };
+  }
+});
+
+ipcMain.handle(
+  IPC_CHANNELS.SAVE_SESSION,
+  async (event, payload: unknown): Promise<SaveResult> => {
+    if (!isFromMainWindow(event)) return { ok: false, error: 'Unrecognised sender.' };
+    if (!isValidSessionPayload(payload)) return { ok: false, error: 'Invalid session payload.' };
+
+    try {
+      return { ok: true, storedIds: await saveSession(payload) };
+    } catch (error) {
+      console.warn('[quick-update] Could not save the session:', error);
+      return { ok: false, error: String(error) };
+    }
+  },
+);
+
+ipcMain.handle(IPC_CHANNELS.CLEAR_SESSION, async (event): Promise<ClearResult> => {
+  if (!isFromMainWindow(event)) return { ok: false, error: 'Unrecognised sender.' };
+
+  try {
+    await clearSession();
+    return { ok: true };
+  } catch (error) {
+    console.warn('[quick-update] Could not clear the saved session:', error);
+    return { ok: false, error: String(error) };
+  }
+});
+
 // This method will be called when Electron has finished
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
+// Launching Quick Update again surfaces the window that is already open rather
+// than starting a second copy. The always-on-top state is deliberately left
+// alone, and the running session is never reloaded or cleared.
+app.on('second-instance', () => {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  if (!mainWindow.isVisible()) mainWindow.show();
+  mainWindow.focus();
+});
+
 app.on('ready', () => {
+  if (!hasSingleInstanceLock) return;
   Menu.setApplicationMenu(null);
   createWindow();
 });
