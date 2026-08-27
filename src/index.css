@@ -1,7 +1,10 @@
 :root {
   --bg: #1b1c1f;
   --bg-elevated: #202226;
+  --bg-card: #232529;
+  --bg-input: #1a1b1e;
   --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
   --text: #e4e4e7;
   --text-muted: #8f9096;
   --accent: #5b8def;
@@ -38,12 +41,19 @@ body {
   height: 100%;
 }
 
+textarea,
+input {
+  user-select: text;
+}
+
 .app-shell {
   display: flex;
   flex-direction: column;
   height: 100%;
   background: var(--bg);
 }
+
+/* Title bar */
 
 .title-bar {
   display: flex;
@@ -102,17 +112,343 @@ body {
   color: #fff;
 }
 
-.app-body {
-  flex: 1;
+/* Buttons */
+
+.button {
+  padding: 7px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-card);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.button:hover:not(:disabled) {
+  background: #2b2e33;
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.button--primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 500;
+}
+
+.button--primary:hover:not(:disabled) {
+  background: #6f9bf2;
+  border-color: #6f9bf2;
+}
+
+.button--danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+
+.button--danger:hover:not(:disabled) {
+  background: #ef5b60;
+  border-color: #ef5b60;
+}
+
+.button--quiet-danger {
+  width: 100%;
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+}
+
+.button--quiet-danger:hover:not(:disabled) {
+  background: rgba(229, 72, 77, 0.12);
+  border-color: rgba(229, 72, 77, 0.35);
+  color: #f2777a;
+}
+
+.icon-button {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease;
 }
 
-.placeholder-text {
-  margin: 0;
-  font-size: 13px;
+.icon-button--danger:hover {
+  background: rgba(229, 72, 77, 0.15);
+  color: #f2777a;
+}
+
+/* Action bar */
+
+.action-bar {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 10px 14px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+}
+
+.action-bar .button {
+  flex: 1;
+}
+
+/* Workspace */
+
+.workspace {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px;
+}
+
+.workspace::-webkit-scrollbar {
+  width: 10px;
+}
+
+.workspace::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border: 3px solid var(--bg);
+  border-radius: 6px;
+}
+
+.workspace::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.update-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Update card */
+
+.update-card {
+  padding: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.update-card__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.update-card__number {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
   color: var(--text-muted);
+}
+
+.shot {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  margin-bottom: 8px;
+  padding: 6px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.shot__image {
+  display: block;
+  max-width: 100%;
+  max-height: 170px;
+  object-fit: contain;
+  border-radius: 3px;
+}
+
+.shot__remove {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 5px;
+  background: rgba(20, 21, 24, 0.82);
+  color: var(--text);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.shot:hover .shot__remove {
+  opacity: 1;
+}
+
+.shot__remove:hover {
+  background: var(--danger);
+  color: #fff;
+}
+
+/* Inputs */
+
+.note-input,
+.summary__input {
+  display: block;
+  width: 100%;
+  padding: 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-input);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: none;
+  outline: none;
+  transition: border-color 0.12s ease;
+}
+
+.note-input {
+  min-height: 46px;
+  overflow: hidden;
+}
+
+.note-input:focus,
+.summary__input:focus {
+  border-color: rgba(91, 141, 239, 0.55);
+}
+
+.note-input::placeholder,
+.summary__input::placeholder {
+  color: #6b6c73;
+}
+
+/* Empty state */
+
+.empty-state {
+  padding: 34px 16px;
   text-align: center;
+}
+
+.empty-state__title {
+  margin: 0 0 6px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.empty-state__hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* Summary */
+
+.summary {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.summary__label {
+  margin: 0 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.summary__input {
+  min-height: 120px;
+  resize: vertical;
+}
+
+.summary__actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.summary__actions .button {
+  flex: 1;
+}
+
+.summary .button--quiet-danger {
+  margin-top: 6px;
+}
+
+/* Toast */
+
+.toast {
+  position: fixed;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 14px;
+  background: #2d3036;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+  font-size: 12px;
+  color: var(--text);
+  pointer-events: none;
+}
+
+/* Confirm dialog */
+
+.confirm-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(12, 13, 15, 0.66);
+}
+
+.confirm-panel {
+  width: 100%;
+  padding: 16px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+
+.confirm-panel__message {
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.confirm-panel__actions {
+  display: flex;
+  gap: 8px;
+}
+
+.confirm-panel__actions .button {
+  flex: 1;
 }

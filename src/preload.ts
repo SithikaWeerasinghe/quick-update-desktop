@@ -7,6 +7,9 @@ const quickUpdateApi: QuickUpdateAPI = {
   close: () => ipcRenderer.send(IPC_CHANNELS.CLOSE),
   toggleAlwaysOnTop: () => ipcRenderer.invoke(IPC_CHANNELS.TOGGLE_ALWAYS_ON_TOP),
   getAlwaysOnTop: () => ipcRenderer.invoke(IPC_CHANNELS.GET_ALWAYS_ON_TOP),
+  readClipboardImage: () => ipcRenderer.invoke(IPC_CHANNELS.READ_CLIPBOARD_IMAGE),
+  writeClipboardText: (text: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.WRITE_CLIPBOARD_TEXT, text),
 };
 
 contextBridge.exposeInMainWorld('quickUpdate', quickUpdateApi);

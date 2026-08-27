@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu } from 'electron';
+import { app, BrowserWindow, clipboard, ipcMain, Menu } from 'electron';
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
 import started from 'electron-squirrel-startup';
@@ -43,10 +43,17 @@ const createWindow = () => {
   }
 
   if (!app.isPackaged) {
-    mainWindow.webContents.on('before-input-event', (_event, input) => {
+    const toggleDevToolsOnF12 = (_event: Electron.Event, input: Electron.Input) => {
       if (input.type === 'keyDown' && input.key === 'F12') {
         mainWindow?.webContents.toggleDevTools();
       }
+    };
+
+    // DevTools is its own separate WebContents, so once it has focus, key
+    // presses no longer reach mainWindow.webContents — listen on both.
+    mainWindow.webContents.on('before-input-event', toggleDevToolsOnF12);
+    mainWindow.webContents.on('devtools-opened', () => {
+      mainWindow?.webContents.devToolsWebContents?.on('before-input-event', toggleDevToolsOnF12);
     });
   }
 
@@ -75,6 +82,18 @@ ipcMain.handle(IPC_CHANNELS.TOGGLE_ALWAYS_ON_TOP, (event) => {
 ipcMain.handle(IPC_CHANNELS.GET_ALWAYS_ON_TOP, (event) => {
   if (!isFromMainWindow(event) || !mainWindow) return false;
   return mainWindow.isAlwaysOnTop();
+});
+
+ipcMain.handle(IPC_CHANNELS.READ_CLIPBOARD_IMAGE, (event) => {
+  if (!isFromMainWindow(event)) return null;
+  const image = clipboard.readImage();
+  return image.isEmpty() ? null : image.toDataURL();
+});
+
+ipcMain.handle(IPC_CHANNELS.WRITE_CLIPBOARD_TEXT, (event, text: unknown) => {
+  if (!isFromMainWindow(event) || typeof text !== 'string') return false;
+  clipboard.writeText(text);
+  return true;
 });
 
 // This method will be called when Electron has finished
