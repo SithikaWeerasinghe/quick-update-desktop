@@ -14,6 +14,7 @@ const App = () => {
   const [toast, setToast] = useState<string | null>(null);
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [focusUpdateId, setFocusUpdateId] = useState<string | null>(null);
+  const [generating, setGenerating] = useState(false);
   const {
     session,
     restoredPreviousSession,
@@ -77,6 +78,36 @@ const App = () => {
     setToast(copied ? 'Summary copied.' : 'Could not copy summary.');
   }, [session.summary]);
 
+  const meaningfulUpdateCount = session.updates.filter(
+    (update) => update.note.trim().length > 0 || update.screenshot !== null,
+  ).length;
+
+  const handleGenerateSummary = useCallback(async () => {
+    // The guard also stops a second request while one is already in flight.
+    if (generating) return;
+
+    setGenerating(true);
+    try {
+      const result = await window.quickUpdate.generateMeetingSummary({
+        updates: session.updates.map((update) => ({
+          id: update.id,
+          note: update.note,
+          screenshot: update.screenshot,
+        })),
+      });
+
+      if (result.ok && result.summary) {
+        setSummary(result.summary);
+        setToast('Summary generated.');
+      } else {
+        // Updates and any existing summary are deliberately left untouched.
+        setToast(result.error ?? 'Could not generate the summary.');
+      }
+    } finally {
+      setGenerating(false);
+    }
+  }, [generating, session.updates, setSummary]);
+
   const handleConfirmClear = useCallback(async () => {
     setConfirmingClear(false);
     await clearSession();
@@ -119,7 +150,10 @@ const App = () => {
 
         <SummaryPanel
           summary={session.summary}
+          canGenerate={meaningfulUpdateCount > 0}
+          generating={generating}
           onChange={setSummary}
+          onGenerate={handleGenerateSummary}
           onCopy={handleCopySummary}
           onClearAll={() => setConfirmingClear(true)}
         />

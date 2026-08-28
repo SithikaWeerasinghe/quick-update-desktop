@@ -37,3 +37,20 @@ export interface ClearResult {
   ok: boolean;
   error?: string;
 }
+
+/** One update sent to the AI when the user asks for a summary. */
+export interface SummaryRequestUpdate {
+  id: string;
+  note: string;
+  screenshot: string | null;
+}
+
+export interface SummaryRequest {
+  updates: SummaryRequestUpdate[];
+}
+
+export interface SummaryResult {
+  ok: boolean;
+  summary?: string;
+  error?: string;
+}

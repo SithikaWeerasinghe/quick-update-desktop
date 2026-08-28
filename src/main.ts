@@ -9,7 +9,11 @@ import {
   loadSession,
   saveSession,
 } from './session-store';
-import type { ClearResult, SaveResult, SessionState } from './types/session';
+import type { ClearResult, SaveResult, SessionState, SummaryResult } from './types/session';
+import { readAnthropicApiKey } from './ai/api-key';
+import { createAnthropicProvider } from './ai/anthropic-provider';
+import { generateSummary } from './ai/summary-service';
+import { isValidSummaryRequest } from './ai/request-validation';
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
 if (started) {
@@ -156,6 +160,24 @@ ipcMain.handle(IPC_CHANNELS.CLEAR_SESSION, async (event): Promise<ClearResult> =
 // This method will be called when Electron has finished
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
+const summaryProvider = createAnthropicProvider(readAnthropicApiKey);
+
+ipcMain.handle(
+  IPC_CHANNELS.GENERATE_SUMMARY,
+  async (event, request: unknown): Promise<SummaryResult> => {
+    if (!isFromMainWindow(event)) return { ok: false, error: 'Unrecognised sender.' };
+    if (!isValidSummaryRequest(request)) {
+      return { ok: false, error: 'These updates are too large to summarise.' };
+    }
+    if (!summaryProvider.isConfigured()) {
+      return { ok: false, error: 'Claude API key is not configured.' };
+    }
+
+    // Errors are turned into messages inside the service; nothing here logs the key.
+    return generateSummary(request.updates, summaryProvider);
+  },
+);
+
 // Launching Quick Update again surfaces the window that is already open rather
 // than starting a second copy. The always-on-top state is deliberately left
 // alone, and the running session is never reloaded or cleared.

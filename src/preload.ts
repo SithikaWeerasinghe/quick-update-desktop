@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { IPC_CHANNELS } from './ipc-channels';
 import type { QuickUpdateAPI } from './types/quick-update';
-import type { SessionPayload } from './types/session';
+import type { SessionPayload, SummaryRequest } from './types/session';
 
 const quickUpdateApi: QuickUpdateAPI = {
   minimize: () => ipcRenderer.send(IPC_CHANNELS.MINIMIZE),
@@ -15,6 +15,8 @@ const quickUpdateApi: QuickUpdateAPI = {
   saveSession: (payload: SessionPayload) =>
     ipcRenderer.invoke(IPC_CHANNELS.SAVE_SESSION, payload),
   clearSession: () => ipcRenderer.invoke(IPC_CHANNELS.CLEAR_SESSION),
+  generateMeetingSummary: (request: SummaryRequest) =>
+    ipcRenderer.invoke(IPC_CHANNELS.GENERATE_SUMMARY, request),
 };
 
 contextBridge.exposeInMainWorld('quickUpdate', quickUpdateApi);
