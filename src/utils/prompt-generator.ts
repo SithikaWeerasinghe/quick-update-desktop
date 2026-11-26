@@ -63,29 +63,51 @@ const sanitizeCapturedText = (raw: string): string =>
     .trim();
 
 /**
- * Simple deterministic string hash (FNV-1a 32-bit hex) paired with structural length
- * so changes to notes, attachment IDs, roles, or URLs reliably mark a prompt as outdated
- * without depending on Node-only `crypto` modules in the browser renderer.
+ * Dual-lane 64-bit FNV-1a/Murmur-inspired deterministic hash over EVERY character
+ * of the input string (zero sampling skips), guaranteeing that a change to any single
+ * character anywhere in a base64 image string produces a distinct digest.
  */
-const hashString = (input: string): string => {
+const computeFullStringDigest = (input: string): string => {
+  const len = input.length;
   let h1 = 0x811c9dc5;
-  let h2 = 0x01000193;
-  for (let i = 0; i < input.length; i += 1) {
+  let h2 = 0x85ebca6b;
+  for (let i = 0; i < len; i += 1) {
     const code = input.charCodeAt(i);
     h1 ^= code;
     h1 = Math.imul(h1, 0x01000193);
-    h2 ^= code;
-    h2 = Math.imul(h2, 0x85ebca6b);
+    h2 ^= code + ((i & 0xff) << 8);
+    h2 = Math.imul(h2, 0xc2b2ae35);
   }
   const hex1 = (h1 >>> 0).toString(16).padStart(8, '0');
   const hex2 = (h2 >>> 0).toString(16).padStart(8, '0');
-  return `v1-${input.length}-${hex1}${hex2}`;
+  return `v2-${len}-${hex1}${hex2}`;
+};
+
+/**
+ * Bounded WeakMap/LRU cache mapping an immutable `ScreenshotAttachment` object reference
+ * (paired with its `dataUrl` reference) to its computed full-string digest so unchanged
+ * screenshots are never re-hashed across React renders.
+ */
+const attachmentDigestCache = new WeakMap<
+  object,
+  { dataUrl: string; digest: string }
+>();
+
+const getAttachmentDigest = (shot: { dataUrl: string }): string => {
+  const cached = attachmentDigestCache.get(shot);
+  if (cached && cached.dataUrl === shot.dataUrl) {
+    return cached.digest;
+  }
+  const digest = computeFullStringDigest(shot.dataUrl);
+  attachmentDigestCache.set(shot, { dataUrl: shot.dataUrl, digest });
+  return digest;
 };
 
 /**
  * Computes a deterministic snapshot fingerprint across all valid updates in the session.
  * Covers update IDs, order, trimmed note text, screenshot attachment IDs, roles,
- * image content lengths, and validated reference URLs + labels.
+ * full-content image digests (every character hashed, cached per immutable attachment),
+ * and validated reference URLs + labels.
  */
 export const computeUpdatesSnapshotHash = (updates: readonly Update[]): string => {
   const validUpdates = updates.filter(isValidUpdate);
@@ -100,16 +122,14 @@ export const computeUpdatesSnapshotHash = (updates: readonly Update[]): string =
       .map((s) => ({
         id: s.id,
         role: s.role,
-        len: s.dataUrl.length,
-        tail: s.dataUrl.slice(-32),
+        digest: getAttachmentDigest(s),
       })),
     reference: update.referenceScreenshots
       .filter((s) => typeof s.dataUrl === 'string' && s.dataUrl.trim().length > 0)
       .map((s) => ({
         id: s.id,
         role: s.role,
-        len: s.dataUrl.length,
-        tail: s.dataUrl.slice(-32),
+        digest: getAttachmentDigest(s),
       })),
     urls: update.referenceUrls
       .filter((u) => isValidReferenceUrl(u.url, u.label))
@@ -122,7 +142,7 @@ export const computeUpdatesSnapshotHash = (updates: readonly Update[]): string =
       }),
   }));
 
-  return hashString(JSON.stringify(canonical));
+  return computeFullStringDigest(JSON.stringify(canonical));
 };
 
 /**
@@ -277,8 +297,13 @@ const formatUrlLines = (urls: readonly ReferenceLink[]): string => {
     .join('\n');
 };
 
+/**
+ * Formats a clean, human-readable update block without exposing internal UUIDs.
+ * Deterministic `Update 01`, `Update 02` numbering and `E01`/`R01` labels provide
+ * exact correlation while keeping the prompt concise.
+ */
 const formatUpdateBlock = (item: NormalizedSnapshotUpdate): string => {
-  const heading = `### Update ${String(item.updateNumber).padStart(2, '0')} (ID: ${item.update.id})`;
+  const heading = `### Update ${String(item.updateNumber).padStart(2, '0')}`;
   const noteBlock =
     item.note.length > 0
       ? `[CAPTURED_NOTE_START]\n${item.note}\n[CAPTURED_NOTE_END]`
@@ -320,13 +345,13 @@ const formatAttachmentManifestSection = (
         ? 'Reference (Desired Design / Expected Example)'
         : 'Evidence (Current State / Observed Issue)';
     const updateTag = `Update ${String(entry.updateNumber).padStart(2, '0')}`;
-    return `- [${entry.label}] Role: ${roleDescription} | Source: ${updateTag} (Update ID: ${entry.updateId}, Attachment ID: ${entry.attachmentId})`;
+    return `- [${entry.label}] ${roleDescription} → Associated with ${updateTag}`;
   });
 
   return [
     '## ATTACHMENT MANIFEST',
     'NOTE: Screenshots are NOT embedded as base64 in this prompt and have NOT been inspected by Quick Update.',
-    'The user will attach the corresponding screenshot image(s) separately. Match each attached image by its deterministic label (`E01`, `E02`, `R01`, `R02`, etc.) to the source update below:',
+    'The user will attach the corresponding screenshot image(s) or labeled contact sheet(s) separately. Match each image by its deterministic label (`E01`, `E02`, `R01`, `R02`, etc.) to its source update:',
     '',
     ...lines,
   ].join('\n');

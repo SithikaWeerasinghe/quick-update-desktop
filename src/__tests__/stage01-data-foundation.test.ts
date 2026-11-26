@@ -24,6 +24,7 @@ import {
   loadSession,
   saveSession,
   setSessionStorageRootForTesting,
+  waitForPendingSessionOperations,
 } from '../session-store';
 import {
   computeUpdatesSnapshotHash,
@@ -31,7 +32,20 @@ import {
   isPromptSnapshotStale,
   resolvePromptWorkspaceEntryAction,
 } from '../utils/prompt-generator';
-import type { SessionPayload } from '../types/session';
+import {
+  buildContactSheetBatchLayouts,
+  calculateFittedDimensions,
+  resolveManifestAttachments,
+  validateImageDataUrl,
+} from '../utils/screenshot-export';
+import {
+  DEFAULT_THEME,
+  getNextThemeMode,
+  isValidThemeMode,
+  resolveThemeMode,
+} from '../utils/theme';
+import type { MeasuredManifestAttachment } from '../utils/screenshot-export';
+import type { SessionPayload, Update } from '../types/session';
 
 // Minimal valid 1x1 PNG data URLs with distinct payloads.
 const PNG_DATA_URL_1 =
@@ -610,7 +624,8 @@ test('Stage 03: Developer, QA, and General prompt templates generate offline wit
     assert.equal(devResult.ok, true);
     assert.equal(devResult.template, 'developer');
     assert.ok(devResult.prompt.includes('# DEVELOPER IMPLEMENTATION PROMPT'));
-    assert.ok(devResult.prompt.includes('### Update 01 (ID: dev-u1)'));
+    assert.ok(devResult.prompt.includes('### Update 01'));
+    assert.equal(devResult.prompt.includes('dev-u1'), false);
     assert.ok(devResult.prompt.includes('Fix header alignment on mobile viewport'));
     assert.ok(devResult.prompt.includes('E01'));
     assert.ok(devResult.prompt.includes('R01'));
@@ -739,9 +754,9 @@ test('Stage 03: Handles screenshot-only, URL-only, mixed-content, and empty upda
     },
   ]);
 
-  assert.ok(result.prompt.includes('### Update 01 (ID: shot-only)'));
-  assert.ok(result.prompt.includes('### Update 02 (ID: url-only)'));
-  assert.ok(result.prompt.includes('### Update 03 (ID: mixed-1)'));
+  assert.ok(result.prompt.includes('### Update 01'));
+  assert.ok(result.prompt.includes('### Update 02'));
+  assert.ok(result.prompt.includes('### Update 03'));
   assert.ok(result.prompt.includes('Linear Docs: https://linear.app/docs'));
   assert.ok(result.prompt.includes('https://stripe.com/payments'));
   assert.ok(result.prompt.includes('Vercel Design: https://vercel.com/design'));
@@ -991,4 +1006,293 @@ test('Stage 03.1: Navigation between Capture and Prompt workspaces preserves edi
     }),
     'generate-now',
   );
+});
+
+test('Stage 04: Image payload validation accepts valid PNG/JPEG/WEBP/GIF data URLs and rejects invalid or corrupted payloads', () => {
+  const valid1 = validateImageDataUrl(PNG_DATA_URL_1);
+  assert.equal(valid1.ok, true);
+  assert.equal(valid1.mimeType, 'image/png');
+  assert.ok((valid1.estimatedBytes ?? 0) > 0);
+
+  // Rejects non-strings, empty strings, non-image schemes, SVG/script injection, or malformed base64
+  assert.equal(validateImageDataUrl(null).ok, false);
+  assert.equal(validateImageDataUrl('').ok, false);
+  assert.equal(validateImageDataUrl('   ').ok, false);
+  assert.equal(validateImageDataUrl('https://example.com/image.png').ok, false);
+  assert.equal(
+    validateImageDataUrl('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=').ok,
+    false,
+  );
+  assert.equal(
+    validateImageDataUrl('data:text/html;base64,PGgxPkhlbGxvPC9oMT4=').ok,
+    false,
+  );
+  assert.equal(
+    validateImageDataUrl('data:image/png;base64,not-valid-base64!!!').ok,
+    false,
+  );
+  // Too short / truncated base64
+  assert.equal(validateImageDataUrl('data:image/png;base64,AAAA').ok, false);
+});
+
+test('Stage 04: Manifest attachment resolution groups Evidence and Reference screenshots by stable ID and detects deleted, role-switched, or corrupted attachments', () => {
+  const u1 = createUpdate({
+    id: 'm-u1',
+    note: 'First update with evidence and reference',
+    evidenceScreenshots: [
+      createScreenshotAttachment(PNG_DATA_URL_1, 'evidence', { id: 'm-ev-1' }),
+    ],
+    referenceScreenshots: [
+      createScreenshotAttachment(PNG_DATA_URL_2, 'reference', { id: 'm-ref-1' }),
+    ],
+  });
+
+  const u2 = createUpdate({
+    id: 'm-u2',
+    note: 'Second update with evidence',
+    evidenceScreenshots: [
+      createScreenshotAttachment(PNG_DATA_URL_2, 'evidence', { id: 'm-ev-2' }),
+    ],
+  });
+
+  const promptResult = generateLocalPrompt([u1, u2], 'developer');
+  assert.equal(promptResult.ok, true);
+
+  // 1. Clean resolution matches exact E01, E02, R01 labels and update numbers
+  const resolved = resolveManifestAttachments([u1, u2], promptResult.manifest);
+  assert.equal(resolved.ok, true);
+  assert.equal(resolved.evidence.length, 2);
+  assert.equal(resolved.reference.length, 1);
+  assert.equal(resolved.evidence[0].label, 'E01');
+  assert.equal(resolved.evidence[0].attachmentId, 'm-ev-1');
+  assert.equal(resolved.evidence[0].updateNumber, 1);
+  assert.equal(resolved.evidence[0].dataUrl, PNG_DATA_URL_1);
+  assert.equal(resolved.evidence[1].label, 'E02');
+  assert.equal(resolved.evidence[1].attachmentId, 'm-ev-2');
+  assert.equal(resolved.evidence[1].updateNumber, 2);
+  assert.equal(resolved.reference[0].label, 'R01');
+  assert.equal(resolved.reference[0].attachmentId, 'm-ref-1');
+  assert.equal(resolved.reference[0].updateNumber, 1);
+
+  // 2. Empty manifest resolves cleanly with empty groups
+  const emptyResolved = resolveManifestAttachments([u1, u2], []);
+  assert.equal(emptyResolved.ok, true);
+  assert.equal(emptyResolved.evidence.length, 0);
+  assert.equal(emptyResolved.reference.length, 0);
+
+  // 3. Role switch on m-ev-1 without regenerating prompt is caught as mismatch (E01 missing from evidence)
+  const u1Switched = toggleAttachmentRoleInUpdate(u1, 'm-ev-1');
+  const switchedResolution = resolveManifestAttachments(
+    [u1Switched, u2],
+    promptResult.manifest,
+  );
+  assert.equal(switchedResolution.ok, false);
+  assert.deepEqual(switchedResolution.missingLabels, ['E01']);
+
+  // 4. Deleted attachment m-ev-2 is caught as mismatch (E02 missing)
+  const u2DeletedShot: Update = { ...u2, evidenceScreenshots: [] };
+  const deletedResolution = resolveManifestAttachments(
+    [u1, u2DeletedShot],
+    promptResult.manifest,
+  );
+  assert.equal(deletedResolution.ok, false);
+  assert.deepEqual(deletedResolution.missingLabels, ['E02']);
+
+  // 5. Corrupted image data URL on m-ref-1 is caught as mismatch (R01 corrupted)
+  const u1CorruptedShot = {
+    ...u1,
+    referenceScreenshots: [
+      { ...u1.referenceScreenshots[0], dataUrl: 'data:image/png;base64,bad!' },
+    ],
+  };
+  const corruptedResolution = resolveManifestAttachments(
+    [u1CorruptedShot, u2],
+    promptResult.manifest,
+  );
+  assert.equal(corruptedResolution.ok, false);
+  assert.deepEqual(corruptedResolution.missingLabels, ['R01']);
+});
+
+test('Stage 04: Contact sheet layout preserves aspect ratios and splits large screenshot collections into labeled batches', () => {
+  // 1. Aspect ratio calculation never distorts or upscales small images
+  const smallFit = calculateFittedDimensions(400, 200, 1200, 760);
+  assert.deepEqual(smallFit, { drawWidth: 400, drawHeight: 200 });
+
+  // Large 3840x2160 (16:9) image scales down proportionally to fit within 1204x760
+  const largeFit = calculateFittedDimensions(3840, 2160, 1204, 760);
+  assert.equal(largeFit.drawWidth <= 1204, true);
+  assert.equal(largeFit.drawHeight <= 760, true);
+  const originalRatio = 3840 / 2160;
+  const fittedRatio = largeFit.drawWidth / largeFit.drawHeight;
+  assert.ok(Math.abs(originalRatio - fittedRatio) < 0.01);
+
+  // 2. Empty group returns zero batch layouts
+  assert.deepEqual(buildContactSheetBatchLayouts('evidence', []), []);
+
+  // 3. Large collection of 6 high-resolution screenshots splits into 2 batches (4 + 2)
+  // while preserving every attachment in deterministic order
+  const sixMeasured: MeasuredManifestAttachment[] = Array.from(
+    { length: 6 },
+    (_, i) => ({
+      attachmentId: `att-${i + 1}`,
+      updateId: `u-${(i % 2) + 1}`,
+      updateNumber: (i % 2) + 1,
+      role: 'evidence',
+      label: formatAttachmentLabel('evidence', i + 1),
+      dataUrl: PNG_DATA_URL_1,
+      createdAt: '2026-11-26T18:00:00.000Z',
+      naturalWidth: 1920,
+      naturalHeight: 1080,
+    }),
+  );
+
+  const batches = buildContactSheetBatchLayouts('evidence', sixMeasured);
+  assert.equal(batches.length, 2);
+
+  assert.equal(batches[0].batchIndex, 1);
+  assert.equal(batches[0].totalBatches, 2);
+  assert.equal(batches[0].items.length, 4);
+  assert.deepEqual(
+    batches[0].items.map((item) => item.label),
+    ['E01', 'E02', 'E03', 'E04'],
+  );
+  assert.ok(batches[0].subtitle.includes('E01–E04'));
+  assert.ok(batches[0].subtitle.includes('Batch 1 of 2'));
+
+  assert.equal(batches[1].batchIndex, 2);
+  assert.equal(batches[1].totalBatches, 2);
+  assert.equal(batches[1].items.length, 2);
+  assert.deepEqual(
+    batches[1].items.map((item) => item.label),
+    ['E05', 'E06'],
+  );
+  assert.ok(batches[1].subtitle.includes('E05–E06'));
+  assert.ok(batches[1].subtitle.includes('Batch 2 of 2'));
+});
+
+test('Stage 04: Full-content image digest detects mid-string image mutations that keep identical length and tail', () => {
+  // Construct two synthetic data URLs with the exact same length and last 64 chars,
+  // differing only in the middle of the base64 payload.
+  const prefix = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB';
+  const tail = 'CAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const dataUrlA = `${prefix}AAAAAAAA${tail}`;
+  const dataUrlB = `${prefix}BBBBBBBB${tail}`;
+  assert.equal(dataUrlA.length, dataUrlB.length);
+
+  const uA = createUpdate({
+    id: 'digest-u1',
+    note: 'Same note',
+    evidenceScreenshots: [
+      createScreenshotAttachment(dataUrlA, 'evidence', { id: 'digest-att-1' }),
+    ],
+  });
+  const uB = createUpdate({
+    id: 'digest-u1',
+    note: 'Same note',
+    evidenceScreenshots: [
+      createScreenshotAttachment(dataUrlB, 'evidence', { id: 'digest-att-1' }),
+    ],
+  });
+
+  const hashA = computeUpdatesSnapshotHash([uA]);
+  const hashB = computeUpdatesSnapshotHash([uB]);
+  assert.notEqual(hashA, hashB);
+  assert.equal(isPromptSnapshotStale([uB], hashA), true);
+});
+
+test('Phase L: Theme preference validation, default dark theme, persistence, and survival across Clear All', async () => {
+  assert.equal(DEFAULT_THEME, 'dark');
+  assert.equal(isValidThemeMode('dark'), true);
+  assert.equal(isValidThemeMode('light'), true);
+  assert.equal(isValidThemeMode('sepia'), false);
+  assert.equal(resolveThemeMode('light'), 'light');
+  assert.equal(resolveThemeMode('invalid'), 'dark');
+  assert.equal(getNextThemeMode('dark'), 'light');
+  assert.equal(getNextThemeMode('light'), 'dark');
+
+  await withTempStorage(async () => {
+    // 1. Fresh session defaults to dark theme
+    const initial = await loadSession();
+    assert.equal(initial.theme, 'dark');
+
+    // 2. Saving a session with theme: 'light' persists both the session and preferences.json
+    const payloadLight: SessionPayload = {
+      theme: 'light',
+      updates: [
+        {
+          id: 'theme-u1',
+          createdAt: '2026-11-26T19:00:00.000Z',
+          note: 'Testing light theme persistence',
+          evidenceScreenshots: [],
+          referenceScreenshots: [],
+          referenceUrls: [],
+        },
+      ],
+    };
+    assert.equal(isValidSessionPayload(payloadLight), true);
+    await saveSession(payloadLight);
+
+    const restoredLight = await loadSession();
+    assert.equal(restoredLight.theme, 'light');
+    assert.equal(restoredLight.updates.length, 1);
+
+    // 3. Clearing the session removes updates/screenshots/prompts but preserves the user's light theme preference
+    await clearSession();
+    const afterClear = await loadSession();
+    assert.equal(afterClear.updates.length, 0);
+    assert.equal(afterClear.theme, 'light');
+
+    // 4. Invalid theme value in payload is rejected by isValidSessionPayload
+    assert.equal(
+      isValidSessionPayload({
+        theme: 'neon-pink',
+        updates: [],
+      }),
+      false,
+    );
+  });
+});
+
+test('Phase L: Security binary header inspection rejects spoofed MIME headers and oversized PNG dimensions, and waitForPendingSessionOperations drains queue', async () => {
+  // 1. Valid base64 syntax claiming to be image/png, but binary bytes are ASCII text ("Hello World! 1234567890")
+  const spoofedPng =
+    'data:image/png;base64,SGVsbG8gV29ybGQhIDEyMzQ1Njc4OTA=';
+  const spoofCheck = validateImageDataUrl(spoofedPng);
+  assert.equal(spoofCheck.ok, false);
+  assert.ok(spoofCheck.error?.includes('PNG header'));
+
+  // 2. Construct a PNG header with dimensions 16384 x 16384 (exceeding MAX_IMAGE_DIMENSION_PX = 8192)
+  const rawPngBytes = Buffer.from(PNG_DATA_URL_1.split(',')[1], 'base64');
+  const oversizedBytes = Buffer.from(rawPngBytes);
+  oversizedBytes.writeUInt32BE(16_384, 16); // width in IHDR
+  oversizedBytes.writeUInt32BE(16_384, 20); // height in IHDR
+  const oversizedDataUrl = `data:image/png;base64,${oversizedBytes.toString('base64')}`;
+
+  const oversizedCheck = validateImageDataUrl(oversizedDataUrl);
+  assert.equal(oversizedCheck.ok, false);
+  assert.ok(oversizedCheck.error?.includes('dimensions exceed'));
+
+  // 3. Verify waitForPendingSessionOperations awaits queued saves cleanly
+  await withTempStorage(async () => {
+    const savePromise = saveSession({
+      theme: 'dark',
+      updates: [
+        {
+          id: 'queue-u1',
+          createdAt: '2026-11-26T19:30:00.000Z',
+          note: 'Pending write coordination test',
+          evidenceScreenshots: [],
+          referenceScreenshots: [],
+          referenceUrls: [],
+        },
+      ],
+    });
+
+    await waitForPendingSessionOperations();
+    await savePromise;
+
+    const loaded = await loadSession();
+    assert.equal(loaded.updates.length, 1);
+    assert.equal(loaded.updates[0].note, 'Pending write coordination test');
+  });
 });

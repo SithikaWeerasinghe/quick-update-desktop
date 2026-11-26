@@ -11,12 +11,14 @@ import type {
   SessionPayload,
   SessionPayloadScreenshot,
   SessionState,
+  ThemeMode,
   Update,
 } from './types/session';
 import {
   DEFAULT_PROMPT_TEMPLATE,
   isValidPromptTemplate,
 } from './utils/prompt-generator';
+import { DEFAULT_THEME, isValidThemeMode } from './utils/theme';
 import {
   MAX_REFERENCES_PER_UPDATE,
   MAX_SCREENSHOTS_PER_UPDATE,
@@ -26,6 +28,7 @@ import {
 } from './utils/update-model';
 
 const SESSION_FILE = 'current-session.json';
+const PREFERENCES_FILE = 'preferences.json';
 const IMAGES_DIR = 'session-images';
 const FORMAT_VERSION = 3;
 
@@ -73,6 +76,7 @@ interface ParsedStoredSession {
   selectedTemplate: PromptTemplate;
   promptSnapshotHash: string;
   attachmentManifest: PromptAttachmentManifestEntry[];
+  theme?: ThemeMode;
 }
 
 /**
@@ -93,6 +97,14 @@ const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
   return result;
 };
 
+/**
+ * Waits for all queued session disk operations currently in flight to complete.
+ * Used during application shutdown so pending writes never get cut off mid-write.
+ */
+export const waitForPendingSessionOperations = async (): Promise<void> => {
+  await queue.catch(() => undefined);
+};
+
 const getUserDataDir = (): string => {
   if (customUserDataPath) return customUserDataPath;
   return app.getPath('userData');
@@ -109,15 +121,37 @@ export const setSessionStorageRootForTesting = (dir: string | null): void => {
 
 const sessionFilePath = () => path.join(getUserDataDir(), SESSION_FILE);
 const tempFilePath = () => `${sessionFilePath()}.tmp`;
+const preferencesFilePath = () => path.join(getUserDataDir(), PREFERENCES_FILE);
+const tempPreferencesFilePath = () => `${preferencesFilePath()}.tmp`;
 const imagesDirPath = () => path.join(getUserDataDir(), IMAGES_DIR);
 
-const emptySession = (): SessionState => ({
+const readStoredThemePreference = async (): Promise<ThemeMode | undefined> => {
+  const raw = await fs.readFile(preferencesFilePath(), 'utf8').catch(() => null);
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (isValidThemeMode(parsed?.theme)) return parsed.theme;
+  } catch {
+    // Ignore corrupted preferences file and fallback cleanly.
+  }
+  return undefined;
+};
+
+const writeStoredThemePreference = async (theme: ThemeMode): Promise<void> => {
+  await fs.mkdir(getUserDataDir(), { recursive: true });
+  const body = JSON.stringify({ theme }, null, 2);
+  await fs.writeFile(tempPreferencesFilePath(), body, 'utf8');
+  await fs.rename(tempPreferencesFilePath(), preferencesFilePath());
+};
+
+const emptySession = (theme: ThemeMode = DEFAULT_THEME): SessionState => ({
   updates: [],
   summary: '',
   generatedPrompt: '',
   selectedTemplate: DEFAULT_PROMPT_TEMPLATE,
   promptSnapshotHash: '',
   attachmentManifest: [],
+  theme,
 });
 
 const isSafeId = (value: unknown): value is string =>
@@ -258,6 +292,10 @@ export const isValidSessionPayload = (value: unknown): value is SessionPayload =
 
   if (candidate.selectedTemplate !== undefined) {
     if (!isValidPromptTemplate(candidate.selectedTemplate)) return false;
+  }
+
+  if (candidate.theme !== undefined) {
+    if (!isValidThemeMode(candidate.theme)) return false;
   }
 
   if (candidate.promptSnapshotHash !== undefined) {
@@ -414,6 +452,7 @@ const parseStoredSession = (raw: string): ParsedStoredSession | null => {
       : '';
 
   const attachmentManifest = sanitizeManifestList(candidate.attachmentManifest);
+  const theme = isValidThemeMode(candidate.theme) ? candidate.theme : undefined;
 
   const fallbackTimestamp = new Date().toISOString();
   const updates: StoredUpdate[] = [];
@@ -500,9 +539,14 @@ const parseStoredSession = (raw: string): ParsedStoredSession | null => {
     selectedTemplate,
     promptSnapshotHash,
     attachmentManifest,
+    theme,
   };
 };
 
+/**
+ * Removes session update files and screenshots while preserving `preferences.json`
+ * (user theme preference) and any unrelated userData files.
+ */
 const removeSessionFiles = async () => {
   imageIndex = new Map();
   await fs.rm(tempFilePath(), { force: true });
@@ -546,17 +590,18 @@ const readScreenshotAttachmentFromDisk = async (
 
 export const loadSession = (): Promise<SessionState> =>
   enqueue(async () => {
+    const preferredTheme = await readStoredThemePreference();
     const raw = await fs.readFile(sessionFilePath(), 'utf8').catch(() => null);
     if (raw === null) {
       imageIndex = new Map();
-      return emptySession();
+      return emptySession(preferredTheme ?? DEFAULT_THEME);
     }
 
     const stored = parseStoredSession(raw);
     if (!stored) {
       console.warn('[quick-update] current-session.json was unreadable; starting empty.');
       imageIndex = new Map();
-      return emptySession();
+      return emptySession(preferredTheme ?? DEFAULT_THEME);
     }
 
     const directory = imagesDirPath();
@@ -599,6 +644,9 @@ export const loadSession = (): Promise<SessionState> =>
     }
 
     imageIndex = nextIndex;
+    const resolvedTheme =
+      preferredTheme ?? stored.theme ?? DEFAULT_THEME;
+
     return {
       updates,
       summary: stored.summary,
@@ -606,6 +654,7 @@ export const loadSession = (): Promise<SessionState> =>
       selectedTemplate: stored.selectedTemplate,
       promptSnapshotHash: stored.promptSnapshotHash,
       attachmentManifest: stored.attachmentManifest,
+      theme: resolvedTheme,
     };
   });
 
@@ -691,6 +740,14 @@ export const saveSession = (payload: SessionPayload): Promise<string[]> =>
   enqueue(async () => {
     const existingRaw = await fs.readFile(sessionFilePath(), 'utf8').catch(() => null);
     const parsedExisting = existingRaw ? parseStoredSession(existingRaw) : null;
+    const storedPrefTheme = await readStoredThemePreference();
+
+    const theme: ThemeMode = isValidThemeMode(payload.theme)
+      ? payload.theme
+      : storedPrefTheme ?? parsedExisting?.theme ?? DEFAULT_THEME;
+
+    // Persist theme preference in preferences.json so it survives even when session is cleared.
+    await writeStoredThemePreference(theme).catch(() => undefined);
 
     // Preserve any previously saved legacy summary if the incoming payload omits `summary`
     // so legacy summaries are never silently lost when saving generated prompts.
@@ -816,6 +873,7 @@ export const saveSession = (payload: SessionPayload): Promise<string[]> =>
         selectedTemplate,
         promptSnapshotHash,
         attachmentManifest,
+        theme,
       },
       null,
       2,

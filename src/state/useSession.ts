@@ -3,14 +3,22 @@ import type {
   PromptAttachmentManifestEntry,
   PromptTemplate,
   ReferenceLink,
+  SaveStatus,
   ScreenshotAttachment,
   ScreenshotRole,
   SessionPayload,
   SessionPayloadScreenshot,
   SessionState,
+  ThemeMode,
   Update,
 } from '../types/session';
 import { DEFAULT_PROMPT_TEMPLATE } from '../utils/prompt-generator';
+import {
+  DEFAULT_THEME,
+  applyThemeToDocument,
+  readCachedThemeFromStorage,
+  resolveThemeMode,
+} from '../utils/theme';
 import {
   MAX_REFERENCES_PER_UPDATE,
   MAX_SCREENSHOTS_PER_UPDATE,
@@ -27,13 +35,16 @@ import type { CreateUpdateInit } from '../utils/update-model';
 
 const SAVE_DEBOUNCE_MS = 500;
 
-export const createEmptySession = (): SessionState => ({
+export const createEmptySession = (
+  theme: ThemeMode = DEFAULT_THEME,
+): SessionState => ({
   updates: [],
   summary: '',
   generatedPrompt: '',
   selectedTemplate: DEFAULT_PROMPT_TEMPLATE,
   promptSnapshotHash: '',
   attachmentManifest: [],
+  theme,
 });
 
 const toPayloadScreenshots = (
@@ -64,6 +75,7 @@ export const buildPayload = (
   selectedTemplate: state.selectedTemplate ?? DEFAULT_PROMPT_TEMPLATE,
   promptSnapshotHash: state.promptSnapshotHash ?? '',
   attachmentManifest: state.attachmentManifest ?? [],
+  theme: state.theme ?? DEFAULT_THEME,
   updates: state.updates.map((update) => {
     const evidenceScreenshots = toPayloadScreenshots(update.evidenceScreenshots, stored);
     const referenceScreenshots = toPayloadScreenshots(update.referenceScreenshots, stored);
@@ -99,8 +111,12 @@ export interface SaveGeneratedPromptSnapshot {
 }
 
 export const useSession = () => {
-  const [session, setSession] = useState<SessionState>(createEmptySession);
+  const [session, setSession] = useState<SessionState>(() =>
+    createEmptySession(readCachedThemeFromStorage()),
+  );
   const [restoredPreviousSession, setRestoredPreviousSession] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   // Autosave stays parked until the initial load finishes, otherwise the empty
   // starting state would overwrite the session we are about to restore.
@@ -108,33 +124,54 @@ export const useSession = () => {
   const timerRef = useRef<number | null>(null);
   const storedShotsRef = useRef<Set<string>>(new Set());
   const sessionRef = useRef(session);
+  const saveGenerationRef = useRef(0);
 
   const persist = useCallback(async (state: SessionState) => {
-    const result = await window.quickUpdate.saveSession(
-      buildPayload(state, storedShotsRef.current),
-    );
+    const gen = ++saveGenerationRef.current;
+    setSaveStatus('saving');
+    setSaveError(null);
 
-    if (result.ok) {
-      storedShotsRef.current = new Set(result.storedIds ?? []);
-    } else {
-      // The in-memory session stays untouched so the meeting can continue.
-      console.warn('[quick-update] Session was not saved:', result.error);
+    try {
+      const result = await window.quickUpdate.saveSession(
+        buildPayload(state, storedShotsRef.current),
+      );
+
+      if (result.ok) {
+        storedShotsRef.current = new Set(result.storedIds ?? []);
+        if (gen === saveGenerationRef.current) {
+          setSaveStatus('saved');
+        }
+      } else {
+        // The in-memory session stays untouched so the meeting can continue.
+        console.warn('[quick-update] Session was not saved:', result.error);
+        if (gen === saveGenerationRef.current) {
+          setSaveStatus('error');
+          setSaveError(result.error ?? 'Could not save session.');
+        }
+      }
+    } catch (error) {
+      console.warn('[quick-update] Session save threw an error:', error);
+      if (gen === saveGenerationRef.current) {
+        setSaveStatus('error');
+        setSaveError('Could not save session.');
+      }
     }
   }, []);
 
   /**
    * Immediately cancels any pending debounce timer and writes the latest state to disk.
-   * Used when committing a new update so closing the window right after saving never loses data.
+   * Used when committing a new update, toggling theme, or preparing to close the window.
    */
   const flushSave = useCallback(
-    (nextState: SessionState) => {
-      sessionRef.current = nextState;
+    (nextState?: SessionState) => {
+      const stateToSave = nextState ?? sessionRef.current;
+      sessionRef.current = stateToSave;
       if (!readyRef.current) return;
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
         timerRef.current = null;
       }
-      void persist(nextState);
+      void persist(stateToSave);
     },
     [persist],
   );
@@ -146,14 +183,30 @@ export const useSession = () => {
       .loadSession()
       .then((loaded) => {
         if (cancelled) return;
+
+        const loadedTheme = resolveThemeMode(
+          loaded.theme ?? readCachedThemeFromStorage(),
+        );
+        applyThemeToDocument(loadedTheme);
+
+        const normalizedLoaded: SessionState = {
+          ...loaded,
+          theme: loadedTheme,
+        };
+
         const hasSavedContent =
-          loaded.updates.length > 0 ||
-          loaded.summary.trim().length > 0 ||
-          (loaded.generatedPrompt ?? '').trim().length > 0;
-        if (!hasSavedContent) return;
+          normalizedLoaded.updates.length > 0 ||
+          normalizedLoaded.summary.trim().length > 0 ||
+          (normalizedLoaded.generatedPrompt ?? '').trim().length > 0;
+
+        if (!hasSavedContent) {
+          sessionRef.current = normalizedLoaded;
+          setSession(normalizedLoaded);
+          return;
+        }
 
         const initialStoredIds = new Set<string>();
-        for (const update of loaded.updates) {
+        for (const update of normalizedLoaded.updates) {
           if (update.screenshot !== null) initialStoredIds.add(update.id);
           for (const shot of update.evidenceScreenshots) {
             if (shot.dataUrl) initialStoredIds.add(shot.id);
@@ -164,8 +217,9 @@ export const useSession = () => {
         }
 
         storedShotsRef.current = initialStoredIds;
-        sessionRef.current = loaded;
-        setSession(loaded);
+        sessionRef.current = normalizedLoaded;
+        setSession(normalizedLoaded);
+        setSaveStatus('saved');
         setRestoredPreviousSession(true);
       })
       .catch((error) => {
@@ -184,6 +238,7 @@ export const useSession = () => {
     sessionRef.current = session;
     if (!readyRef.current) return;
 
+    setSaveStatus('saving');
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
       void persist(session);
@@ -197,17 +252,25 @@ export const useSession = () => {
     };
   }, [session, persist]);
 
-  // Best-effort flush so closing the window mid-debounce does not lose the last edit.
+  // Flush pending debounced save on beforeunload and when main process signals PREPARE_CLOSE.
   useEffect(() => {
     const flush = () => {
-      if (timerRef.current === null) return;
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-      void persist(sessionRef.current);
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      if (readyRef.current) {
+        void persist(sessionRef.current);
+      }
     };
 
     window.addEventListener('beforeunload', flush);
-    return () => window.removeEventListener('beforeunload', flush);
+    const unsubscribePrepareClose = window.quickUpdate.onPrepareClose?.(flush);
+
+    return () => {
+      window.removeEventListener('beforeunload', flush);
+      unsubscribePrepareClose?.();
+    };
   }, [persist]);
 
   const addUpdate = useCallback(
@@ -486,6 +549,19 @@ export const useSession = () => {
     setSession((prev) => ({ ...prev, selectedTemplate }));
   }, []);
 
+  const setTheme = useCallback(
+    (nextTheme: ThemeMode) => {
+      const resolved = resolveThemeMode(nextTheme);
+      applyThemeToDocument(resolved);
+      setSession((prev) => {
+        const next: SessionState = { ...prev, theme: resolved };
+        flushSave(next);
+        return next;
+      });
+    },
+    [flushSave],
+  );
+
   const saveGeneratedPromptSnapshot = useCallback(
     (snapshot: SaveGeneratedPromptSnapshot) => {
       setSession((prev) => {
@@ -516,9 +592,15 @@ export const useSession = () => {
     const result = await window.quickUpdate.clearSession();
     if (!result.ok) {
       console.warn('[quick-update] Saved session was not cleared:', result.error);
+      setSaveStatus('error');
+      setSaveError(result.error ?? 'Could not clear session.');
+    } else {
+      setSaveStatus('idle');
+      setSaveError(null);
     }
 
-    const empty = createEmptySession();
+    const currentTheme = sessionRef.current.theme ?? DEFAULT_THEME;
+    const empty = createEmptySession(currentTheme);
     sessionRef.current = empty;
     setSession(empty);
   }, []);
@@ -526,6 +608,9 @@ export const useSession = () => {
   return {
     session,
     restoredPreviousSession,
+    saveStatus,
+    saveError,
+    flushSave,
     addUpdate,
     addCapturedUpdate,
     removeUpdate,
@@ -539,6 +624,7 @@ export const useSession = () => {
     setSummary,
     setGeneratedPrompt,
     setSelectedTemplate,
+    setTheme,
     saveGeneratedPromptSnapshot,
     clearSession,
   };

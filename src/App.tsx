@@ -15,6 +15,7 @@ import type {
   ReferenceLink,
   ScreenshotAttachment,
   ScreenshotRole,
+  ThemeMode,
   Update,
   WorkspaceView,
 } from './types/session';
@@ -25,6 +26,16 @@ import {
   isPromptSnapshotStale,
   resolvePromptWorkspaceEntryAction,
 } from './utils/prompt-generator';
+import {
+  resolveManifestAttachments,
+  validateImageDataUrl,
+} from './utils/screenshot-export';
+import type { ResolvedManifestAttachment } from './utils/screenshot-export';
+import {
+  DEFAULT_THEME,
+  getNextThemeMode,
+  resolveThemeMode,
+} from './utils/theme';
 import {
   MAX_REFERENCES_PER_UPDATE,
   MAX_SCREENSHOTS_PER_UPDATE,
@@ -65,6 +76,7 @@ const App = () => {
 
   const captureListRef = useRef<HTMLDivElement>(null);
   const savedCaptureScrollTopRef = useRef(0);
+  const draftClosingCommittedRef = useRef(false);
 
   const activeViewRef = useRef(activeView);
   activeViewRef.current = activeView;
@@ -84,6 +96,8 @@ const App = () => {
   const {
     session,
     restoredPreviousSession,
+    saveStatus,
+    saveError,
     addCapturedUpdate,
     removeUpdate,
     setNote,
@@ -95,9 +109,14 @@ const App = () => {
     removeReferenceUrl,
     setGeneratedPrompt,
     setSelectedTemplate,
+    setTheme,
     saveGeneratedPromptSnapshot,
     clearSession,
   } = useSession();
+
+  const currentTheme: ThemeMode = resolveThemeMode(
+    session.theme ?? DEFAULT_THEME,
+  );
 
   useEffect(() => {
     window.quickUpdate.getAlwaysOnTop().then(setPinned);
@@ -120,6 +139,11 @@ const App = () => {
   const handleTogglePin = async () => {
     setPinned(await window.quickUpdate.toggleAlwaysOnTop());
   };
+
+  const handleToggleTheme = useCallback(() => {
+    const nextTheme = getNextThemeMode(currentTheme);
+    setTheme(nextTheme);
+  }, [currentTheme, setTheme]);
 
   // Global deterministic attachment labels across all committed updates (E01, E02, R01, R02...).
   const attachmentLabelMap = useMemo(() => {
@@ -157,6 +181,12 @@ const App = () => {
 
   const attachScreenshotToDraft = useCallback(
     (dataUrl: string, role: ScreenshotRole): boolean => {
+      const validation = validateImageDataUrl(dataUrl);
+      if (!validation.ok) {
+        setToast(validation.error ?? 'Unsupported or oversized screenshot.');
+        return false;
+      }
+
       const currentDraft = draftRef.current;
       const targetList =
         role === 'reference'
@@ -332,9 +362,12 @@ const App = () => {
     setToast('Update added.');
   }, [addCapturedUpdate]);
 
-  // Ensure any unsaved valid draft is committed on window close so input is not silently discarded.
+  // Ensure any unsaved valid draft is committed exactly once on window close
+  // (whether triggered by PREPARE_CLOSE IPC or beforeunload).
   useEffect(() => {
     const flushUnsavedDraft = () => {
+      if (draftClosingCommittedRef.current) return;
+
       const current = draftRef.current;
       let referenceUrls = current.referenceUrls;
       const rawPendingUrl = pendingUrlRef.current.trim();
@@ -363,6 +396,7 @@ const App = () => {
         referenceUrls,
       });
       if (isValidUpdate(candidate)) {
+        draftClosingCommittedRef.current = true;
         addCapturedUpdate({
           note: current.note,
           evidenceScreenshots: current.evidenceScreenshots,
@@ -373,7 +407,13 @@ const App = () => {
     };
 
     window.addEventListener('beforeunload', flushUnsavedDraft);
-    return () => window.removeEventListener('beforeunload', flushUnsavedDraft);
+    const unsubscribePrepareClose =
+      window.quickUpdate.onPrepareClose?.(flushUnsavedDraft);
+
+    return () => {
+      window.removeEventListener('beforeunload', flushUnsavedDraft);
+      unsubscribePrepareClose?.();
+    };
   }, [addCapturedUpdate]);
 
   // --- Clipboard image routing (scoped to Capture workspace) ---
@@ -384,6 +424,12 @@ const App = () => {
       role: ScreenshotRole,
       explicitTargetUpdateId?: string | null,
     ) => {
+      const validation = validateImageDataUrl(dataUrl);
+      if (!validation.ok) {
+        setToast(validation.error ?? 'Unsupported or oversized clipboard image.');
+        return;
+      }
+
       const roleName = role === 'reference' ? 'Reference' : 'Evidence';
       const targetId =
         explicitTargetUpdateId !== undefined
@@ -621,6 +667,15 @@ const App = () => {
     session.updates,
   ]);
 
+  const manifestResolution = useMemo(
+    () =>
+      resolveManifestAttachments(
+        session.updates,
+        session.attachmentManifest ?? [],
+      ),
+    [session.attachmentManifest, session.updates],
+  );
+
   /**
    * Validates any pending reference URL input and commits any valid pending draft.
    * Returns `{ ok: false }` if the user typed an invalid reference URL so generation
@@ -725,10 +780,6 @@ const App = () => {
 
   /**
    * Primary bottom CTA in Capture workspace: "Generate AI Prompt →"
-   * - Validates pending URL input and commits any valid pending draft.
-   * - Preserves existing manually edited prompt when captured content has not changed.
-   * - Asks confirmation before overwriting a manually edited prompt when content changed.
-   * - Navigates to the Prompt workspace.
    */
   const handlePrimaryGenerateCta = useCallback(() => {
     if (captureListRef.current) {
@@ -822,13 +873,75 @@ const App = () => {
       setToast('Nothing to copy yet.');
       return;
     }
-    if (isPromptStale) {
+    if (isPromptStale || !manifestResolution.ok) {
       setToast('Prompt is outdated — click Regenerate Prompt first.');
       return;
     }
     const copied = await window.quickUpdate.writeClipboardText(generatedPrompt);
     setToast(copied ? 'Complete prompt copied.' : 'Could not copy prompt.');
-  }, [generatedPrompt, isPromptStale]);
+  }, [generatedPrompt, isPromptStale, manifestResolution.ok]);
+
+  const handleCopyIndividualScreenshot = useCallback(
+    async (item: ResolvedManifestAttachment) => {
+      if (isPromptStale || !manifestResolution.ok) {
+        setToast('Prompt is outdated — click Regenerate Prompt first.');
+        return;
+      }
+
+      const copied = await window.quickUpdate.writeClipboardImage(item.dataUrl);
+      if (!copied) {
+        setToast('Unable to copy screenshot.');
+        return;
+      }
+
+      const rolePrefix = item.role === 'reference' ? 'Reference' : 'Evidence';
+      setToast(`${rolePrefix} ${item.label} copied.`);
+    },
+    [isPromptStale, manifestResolution.ok],
+  );
+
+  const handleCopyContactSheetDataUrl = useCallback(
+    async (
+      role: ScreenshotRole,
+      dataUrl: string,
+      screenshotCount: number,
+      batchIndex: number,
+      totalBatches: number,
+    ) => {
+      if (isPromptStale || !manifestResolution.ok) {
+        setToast('Prompt is outdated — click Regenerate Prompt first.');
+        return;
+      }
+
+      const copied = await window.quickUpdate.writeClipboardImage(dataUrl);
+      if (!copied) {
+        setToast('Unable to copy screenshot.');
+        return;
+      }
+
+      const rolePrefix = role === 'reference' ? 'Reference' : 'Evidence';
+      const plural = screenshotCount === 1 ? 'screenshot' : 'screenshots';
+      const batchPart =
+        totalBatches > 1 ? ` (batch ${batchIndex}/${totalBatches})` : '';
+      setToast(
+        `${rolePrefix} sheet copied${batchPart} — ${screenshotCount} ${plural}.`,
+      );
+    },
+    [isPromptStale, manifestResolution.ok],
+  );
+
+  const openManifestScreenshotPreview = useCallback(
+    (item: ResolvedManifestAttachment) => {
+      setPreviewItem({
+        id: item.attachmentId,
+        role: item.role,
+        dataUrl: item.dataUrl,
+        label: item.label,
+        sourceTitle: `Update ${String(item.updateNumber).padStart(2, '0')}`,
+      });
+    },
+    [],
+  );
 
   const handleCopyLegacySummary = useCallback(async () => {
     if (!session.summary.trim()) {
@@ -863,10 +976,33 @@ const App = () => {
     generatedPrompt.trim().length > 0 ||
     session.summary.trim().length > 0;
 
+  const saveStatusText = useMemo(() => {
+    if (saveStatus === 'error') {
+      return `Save failed${saveError ? `: ${saveError}` : ''}`;
+    }
+    if (saveStatus === 'saving') {
+      return 'Saving locally…';
+    }
+    if (session.updates.length === 0) {
+      return 'Local-only storage · No updates captured yet';
+    }
+    const prefix = saveStatus === 'saved' ? 'Saved locally' : 'Local session';
+    return `${prefix} · ${validCommittedUpdates.length} update${validCommittedUpdates.length === 1 ? '' : 's'} (${evidenceCount} Evid, ${referenceCount} Ref)`;
+  }, [
+    evidenceCount,
+    referenceCount,
+    saveError,
+    saveStatus,
+    session.updates.length,
+    validCommittedUpdates.length,
+  ]);
+
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-theme={currentTheme}>
       <TitleBar
         pinned={pinned}
+        theme={currentTheme}
+        onToggleTheme={handleToggleTheme}
         onTogglePin={handleTogglePin}
         onMinimize={() => window.quickUpdate.minimize()}
         onClose={() => window.quickUpdate.close()}
@@ -953,10 +1089,12 @@ const App = () => {
 
           <footer className="workspace-footer">
             <div className="capture-footer__meta">
-              <span className="capture-footer__status" role="status">
-                {session.updates.length === 0
-                  ? 'Local session ready · No updates captured yet'
-                  : `Saved locally · ${validCommittedUpdates.length} update${validCommittedUpdates.length === 1 ? '' : 's'} (${evidenceCount} Evid, ${referenceCount} Ref)`}
+              <span
+                className={`capture-footer__status${saveStatus === 'error' ? ' capture-footer__status--error' : ''}`}
+                role="status"
+                title={saveStatusText}
+              >
+                {saveStatusText}
               </span>
               <button
                 type="button"
@@ -991,15 +1129,23 @@ const App = () => {
           selectedTemplate={selectedTemplate}
           canGenerate={canGeneratePrompt}
           isStale={isPromptStale}
+          manifestMismatchError={
+            manifestResolution.ok ? null : (manifestResolution.error ?? null)
+          }
           updateCount={validCommittedUpdates.length}
           evidenceCount={evidenceCount}
           referenceCount={referenceCount}
           referenceUrlCount={referenceUrlCount}
-          attachmentManifest={session.attachmentManifest ?? []}
+          resolvedEvidence={manifestResolution.evidence}
+          resolvedReference={manifestResolution.reference}
           onTemplateChange={handleTemplateChange}
           onChange={handlePromptTextChange}
           onGenerate={() => handleRequestRegenerateInPromptView()}
           onCopy={handleCopyPrompt}
+          onCopyIndividualScreenshot={handleCopyIndividualScreenshot}
+          onCopyContactSheetDataUrl={handleCopyContactSheetDataUrl}
+          onContactSheetError={(msg) => setToast(msg)}
+          onPreviewScreenshot={openManifestScreenshotPreview}
           onCopyLegacySummary={handleCopyLegacySummary}
           onBackToUpdates={handleBackToUpdates}
         />

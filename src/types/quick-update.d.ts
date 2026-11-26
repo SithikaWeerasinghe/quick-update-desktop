@@ -8,9 +8,11 @@ import type {
 export interface QuickUpdateAPI {
   minimize: () => void;
   close: () => void;
+  onPrepareClose?: (callback: () => void) => () => void;
   toggleAlwaysOnTop: () => Promise<boolean>;
   getAlwaysOnTop: () => Promise<boolean>;
   readClipboardImage: () => Promise<string | null>;
+  writeClipboardImage: (dataUrl: string) => Promise<boolean>;
   writeClipboardText: (text: string) => Promise<boolean>;
   loadSession: () => Promise<SessionState>;
   saveSession: (payload: SessionPayload) => Promise<SaveResult>;

@@ -4,6 +4,10 @@ export type PromptTemplate = 'developer' | 'qa' | 'general';
 
 export type WorkspaceView = 'capture' | 'prompt';
 
+export type ThemeMode = 'dark' | 'light';
+
+export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
+
 export interface ScreenshotAttachment {
   id: string;
   role: ScreenshotRole;
@@ -56,6 +60,8 @@ export interface SessionState {
   promptSnapshotHash?: string;
   /** Deterministic attachment manifest associated with the last generated prompt snapshot. */
   attachmentManifest?: PromptAttachmentManifestEntry[];
+  /** Selected application theme ('dark' | 'light'). Defaults to 'dark'. */
+  theme?: ThemeMode;
 }
 
 export interface SessionPayloadScreenshot {
@@ -101,6 +107,8 @@ export interface SessionPayload {
   promptSnapshotHash?: string;
   /** Attachment manifest corresponding to the generated prompt snapshot. */
   attachmentManifest?: PromptAttachmentManifestEntry[];
+  /** Persisted theme preference ('dark' | 'light'). */
+  theme?: ThemeMode;
 }
 
 export interface SaveResult {
@@ -112,22 +120,5 @@ export interface SaveResult {
 
 export interface ClearResult {
   ok: boolean;
-  error?: string;
-}
-
-/** Legacy types retained only for inactive src/ai modules until final cleanup stage. */
-export interface SummaryRequestUpdate {
-  id: string;
-  note: string;
-  screenshot: string | null;
-}
-
-export interface SummaryRequest {
-  updates: SummaryRequestUpdate[];
-}
-
-export interface SummaryResult {
-  ok: boolean;
-  summary?: string;
   error?: string;
 }

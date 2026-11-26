@@ -1,4 +1,12 @@
-import { app, BrowserWindow, clipboard, ipcMain, Menu, shell } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  ipcMain,
+  Menu,
+  nativeImage,
+  shell,
+} from 'electron';
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
 import started from 'electron-squirrel-startup';
@@ -8,8 +16,14 @@ import {
   isValidSessionPayload,
   loadSession,
   saveSession,
+  waitForPendingSessionOperations,
 } from './session-store';
 import type { ClearResult, SaveResult, SessionState } from './types/session';
+import {
+  MAX_IMAGE_DIMENSION_PX,
+  MAX_IMAGE_PIXEL_AREA,
+  validateImageDataUrl,
+} from './utils/screenshot-export';
 import { validateReferenceUrl } from './utils/update-model';
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
@@ -26,11 +40,16 @@ if (!hasSingleInstanceLock) {
 }
 
 let mainWindow: BrowserWindow | null = null;
+let isClosingSafe = false;
 
 const isFromMainWindow = (event: IpcMainEvent | IpcMainInvokeEvent): boolean =>
   mainWindow !== null && event.sender === mainWindow.webContents;
 
+const CLOSE_FLUSH_TIMEOUT_MS = 1_200;
+
 const createWindow = () => {
+  isClosingSafe = false;
+
   mainWindow = new BrowserWindow({
     title: 'Quick Update',
     width: 420,
@@ -47,7 +66,23 @@ const createWindow = () => {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
     },
+  });
+
+  // Prevent unintended popup windows or external renderer navigation.
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    if (
+      MAIN_WINDOW_VITE_DEV_SERVER_URL &&
+      targetUrl.startsWith(MAIN_WINDOW_VITE_DEV_SERVER_URL)
+    ) {
+      return;
+    }
+    if (targetUrl.startsWith('file://')) {
+      return;
+    }
+    event.preventDefault();
   });
 
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
@@ -76,6 +111,32 @@ const createWindow = () => {
       devTools.on('before-input-event', toggleDevToolsOnF12);
     });
   }
+
+  // Bounded close-and-save coordination: notify renderer to flush any pending
+  // debounce/draft and wait for the session-store disk queue to drain before closing.
+  mainWindow.on('close', (event) => {
+    if (isClosingSafe || !mainWindow) return;
+    event.preventDefault();
+    isClosingSafe = true;
+
+    try {
+      mainWindow.webContents.send(IPC_CHANNELS.PREPARE_CLOSE);
+    } catch {
+      // Renderer may already be disposed.
+    }
+
+    const waitWithBound = Promise.race([
+      // Brief 60ms window for renderer IPC save invocation to enqueue, then await disk queue
+      new Promise<void>((resolve) => setTimeout(resolve, 60)).then(() =>
+        waitForPendingSessionOperations(),
+      ),
+      new Promise<void>((resolve) => setTimeout(resolve, CLOSE_FLUSH_TIMEOUT_MS)),
+    ]);
+
+    void waitWithBound.finally(() => {
+      mainWindow?.destroy();
+    });
+  });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -107,7 +168,44 @@ ipcMain.handle(IPC_CHANNELS.GET_ALWAYS_ON_TOP, (event) => {
 ipcMain.handle(IPC_CHANNELS.READ_CLIPBOARD_IMAGE, (event) => {
   if (!isFromMainWindow(event)) return null;
   const image = clipboard.readImage();
-  return image.isEmpty() ? null : image.toDataURL();
+  if (image.isEmpty()) return null;
+  const { width, height } = image.getSize();
+  if (
+    width <= 0 ||
+    height <= 0 ||
+    width > MAX_IMAGE_DIMENSION_PX ||
+    height > MAX_IMAGE_DIMENSION_PX ||
+    width * height > MAX_IMAGE_PIXEL_AREA
+  ) {
+    return null;
+  }
+  return image.toDataURL();
+});
+
+ipcMain.handle(IPC_CHANNELS.WRITE_CLIPBOARD_IMAGE, (event, dataUrl: unknown): boolean => {
+  if (!isFromMainWindow(event)) return false;
+  const validation = validateImageDataUrl(dataUrl);
+  if (!validation.ok || typeof dataUrl !== 'string') return false;
+
+  try {
+    const image = nativeImage.createFromDataURL(dataUrl.trim());
+    if (image.isEmpty()) return false;
+    const { width, height } = image.getSize();
+    if (
+      width <= 0 ||
+      height <= 0 ||
+      width > MAX_IMAGE_DIMENSION_PX ||
+      height > MAX_IMAGE_DIMENSION_PX ||
+      width * height > MAX_IMAGE_PIXEL_AREA
+    ) {
+      return false;
+    }
+    clipboard.writeImage(image);
+    return true;
+  } catch (error) {
+    console.warn('[quick-update] Could not write image to clipboard:', error);
+    return false;
+  }
 });
 
 ipcMain.handle(IPC_CHANNELS.WRITE_CLIPBOARD_TEXT, (event, text: unknown) => {
