@@ -90,6 +90,7 @@ typings/
 
 # Vite
 .vite/
+.test-dist/
 
 # Electron-Forge
 out/

@@ -3,8 +3,6 @@ import type {
   SaveResult,
   SessionPayload,
   SessionState,
-  SummaryRequest,
-  SummaryResult,
 } from './session';
 
 export interface QuickUpdateAPI {
@@ -17,7 +15,7 @@ export interface QuickUpdateAPI {
   loadSession: () => Promise<SessionState>;
   saveSession: (payload: SessionPayload) => Promise<SaveResult>;
   clearSession: () => Promise<ClearResult>;
-  generateMeetingSummary: (request: SummaryRequest) => Promise<SummaryResult>;
+  openExternalUrl: (url: string) => Promise<boolean>;
 }
 
 declare global {

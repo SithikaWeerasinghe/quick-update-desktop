@@ -8,5 +8,5 @@ export const IPC_CHANNELS = {
   LOAD_SESSION: 'session:load',
   SAVE_SESSION: 'session:save',
   CLEAR_SESSION: 'session:clear',
-  GENERATE_SUMMARY: 'ai:generate-summary',
+  OPEN_EXTERNAL_URL: 'shell:open-external-url',
 } as const;

@@ -2,10 +2,10 @@ const EmptyState = () => {
   return (
     <div className="empty-state">
       <p className="empty-state__title">
-        Paste a screenshot or add an update to begin.
+        Capture a quick note, screenshot or reference link above.
       </p>
       <p className="empty-state__hint">
-        Press Ctrl+V to drop in whatever you just captured.
+        Ctrl+V for Evidence · Ctrl+Shift+V for Reference · Ctrl+Enter to save update
       </p>
     </div>
   );

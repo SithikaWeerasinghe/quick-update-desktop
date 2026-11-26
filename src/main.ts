@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, ipcMain, Menu } from 'electron';
+import { app, BrowserWindow, clipboard, ipcMain, Menu, shell } from 'electron';
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
 import started from 'electron-squirrel-startup';
@@ -9,11 +9,8 @@ import {
   loadSession,
   saveSession,
 } from './session-store';
-import type { ClearResult, SaveResult, SessionState, SummaryResult } from './types/session';
-import { readAnthropicApiKey } from './ai/api-key';
-import { createAnthropicProvider } from './ai/anthropic-provider';
-import { generateSummary } from './ai/summary-service';
-import { isValidSummaryRequest } from './ai/request-validation';
+import type { ClearResult, SaveResult, SessionState } from './types/session';
+import { validateReferenceUrl } from './utils/update-model';
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
 if (started) {
@@ -157,26 +154,19 @@ ipcMain.handle(IPC_CHANNELS.CLEAR_SESSION, async (event): Promise<ClearResult> =
   }
 });
 
-// This method will be called when Electron has finished
-// initialization and is ready to create browser windows.
-// Some APIs can only be used after this event occurs.
-const summaryProvider = createAnthropicProvider(readAnthropicApiKey);
+ipcMain.handle(IPC_CHANNELS.OPEN_EXTERNAL_URL, async (event, rawUrl: unknown): Promise<boolean> => {
+  if (!isFromMainWindow(event)) return false;
+  const validation = validateReferenceUrl(rawUrl);
+  if (!validation.ok || !validation.url) return false;
 
-ipcMain.handle(
-  IPC_CHANNELS.GENERATE_SUMMARY,
-  async (event, request: unknown): Promise<SummaryResult> => {
-    if (!isFromMainWindow(event)) return { ok: false, error: 'Unrecognised sender.' };
-    if (!isValidSummaryRequest(request)) {
-      return { ok: false, error: 'These updates are too large to summarise.' };
-    }
-    if (!summaryProvider.isConfigured()) {
-      return { ok: false, error: 'Claude API key is not configured.' };
-    }
-
-    // Errors are turned into messages inside the service; nothing here logs the key.
-    return generateSummary(request.updates, summaryProvider);
-  },
-);
+  try {
+    await shell.openExternal(validation.url);
+    return true;
+  } catch (error) {
+    console.warn('[quick-update] Could not open external reference URL:', error);
+    return false;
+  }
+});
 
 // Launching Quick Update again surfaces the window that is already open rather
 // than starting a second copy. The always-on-top state is deliberately left
