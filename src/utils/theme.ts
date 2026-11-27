@@ -3,6 +3,12 @@ import type { ThemeMode } from '../types/session';
 export const DEFAULT_THEME: ThemeMode = 'dark';
 export const THEME_STORAGE_KEY = 'quick-update-theme';
 
+// Keep the stored values so existing preferences and older sessions retain their appearance.
+export const APPEARANCE_MODE_LABELS: Record<ThemeMode, string> = {
+  dark: 'Developer Mode',
+  light: 'QA / General Mode',
+};
+
 export const isValidThemeMode = (value: unknown): value is ThemeMode =>
   value === 'dark' || value === 'light';
 

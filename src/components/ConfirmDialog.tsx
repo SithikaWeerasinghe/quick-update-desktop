@@ -12,7 +12,7 @@ const ConfirmDialog = ({
   onCancel,
 }: ConfirmDialogProps) => {
   return (
-    <div className="confirm-overlay" role="dialog" aria-modal="true">
+    <div className="confirm-overlay" role="dialog" aria-modal="true" aria-label={confirmLabel}>
       <div className="confirm-panel">
         <p className="confirm-panel__message">{message}</p>
         <div className="confirm-panel__actions">

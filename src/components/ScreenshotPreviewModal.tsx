@@ -1,4 +1,5 @@
 import type { ScreenshotRole } from '../types/session';
+import Icon from './Icon';
 
 export interface PreviewScreenshotItem {
   id: string;
@@ -66,18 +67,7 @@ const ScreenshotPreviewModal = ({ item, onClose }: ScreenshotPreviewModalProps) 
               title="Close preview (Esc)"
               aria-label="Close preview"
             >
-              <svg
-                viewBox="0 0 16 16"
-                width="12"
-                height="12"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-              >
-                <line x1="4" y1="4" x2="12" y2="12" />
-                <line x1="12" y1="4" x2="4" y2="12" />
-              </svg>
+              <Icon name="close" />
             </button>
           </div>
         </header>

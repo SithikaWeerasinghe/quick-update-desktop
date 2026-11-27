@@ -1,4 +1,6 @@
 import type { ThemeMode } from '../types/session';
+import { APPEARANCE_MODE_LABELS, getNextThemeMode } from '../utils/theme';
+import Icon from './Icon';
 
 interface TitleBarProps {
   pinned: boolean;
@@ -17,8 +19,8 @@ const TitleBar = ({
   onMinimize,
   onClose,
 }: TitleBarProps) => {
-  const isLight = theme === 'light';
-  const nextThemeLabel = isLight ? 'Switch to dark theme' : 'Switch to light theme';
+  const activeModeLabel = APPEARANCE_MODE_LABELS[theme];
+  const switchLabel = `Switch to ${APPEARANCE_MODE_LABELS[getNextThemeMode(theme)]}`;
 
   return (
     <header className="title-bar">
@@ -44,8 +46,8 @@ const TitleBar = ({
           />
           <rect x="6" y="6.5" width="8.5" height="2.2" rx="1.1" fill="currentColor" />
           <rect x="6" y="10.9" width="12" height="2.2" rx="1.1" fill="currentColor" />
-          <rect x="6" y="15.3" width="6.5" height="2.2" rx="1.1" fill="#f59e0b" />
-          <circle cx="16.2" cy="16.4" r="1.9" fill="#38bdf8" />
+          <rect x="6" y="15.3" width="6.5" height="2.2" rx="1.1" fill="var(--evidence-text)" />
+          <circle cx="16.2" cy="16.4" r="1.9" fill="var(--reference-text)" />
         </svg>
         <span className="title-bar__label">Quick Update</span>
       </div>
@@ -55,43 +57,11 @@ const TitleBar = ({
           type="button"
           className="title-bar__button title-bar__button--theme"
           onClick={onToggleTheme}
-          title={nextThemeLabel}
-          aria-label={nextThemeLabel}
+          title={switchLabel}
+          aria-label={`${activeModeLabel}. ${switchLabel}`}
         >
-          {isLight ? (
-            <svg
-              viewBox="0 0 16 16"
-              width="13"
-              height="13"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7z" />
-            </svg>
-          ) : (
-            <svg
-              viewBox="0 0 16 16"
-              width="13"
-              height="13"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.4"
-              strokeLinecap="round"
-            >
-              <circle cx="8" cy="8" r="3" />
-              <line x1="8" y1="1.5" x2="8" y2="3" />
-              <line x1="8" y1="13" x2="8" y2="14.5" />
-              <line x1="1.5" y1="8" x2="3" y2="8" />
-              <line x1="13" y1="8" x2="14.5" y2="8" />
-              <line x1="3.4" y1="3.4" x2="4.5" y2="4.5" />
-              <line x1="11.5" y1="11.5" x2="12.6" y2="12.6" />
-              <line x1="12.6" y1="3.4" x2="11.5" y2="4.5" />
-              <line x1="4.5" y1="11.5" x2="3.4" y2="12.6" />
-            </svg>
-          )}
+          <Icon name={theme === 'dark' ? 'code' : 'clipboard'} />
+          <span>{activeModeLabel}</span>
         </button>
         <button
           type="button"
@@ -101,9 +71,7 @@ const TitleBar = ({
           title={pinned ? 'Unpin window' : 'Keep window on top'}
           aria-label={pinned ? 'Unpin window' : 'Keep window on top'}
         >
-          <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor">
-            <path d="M8 1a3 3 0 0 0-3 3c0 1.09.49 1.98 1.2 2.6L5 10h2.25v5l.75 1 .75-1v-5H11l-1.2-3.4A3 3 0 0 0 11 4a3 3 0 0 0-3-3z" />
-          </svg>
+          <Icon name="pin" />
         </button>
         <button
           type="button"
@@ -112,9 +80,7 @@ const TitleBar = ({
           title="Minimize"
           aria-label="Minimize"
         >
-          <svg viewBox="0 0 16 16" width="12" height="12">
-            <rect x="3" y="7.25" width="10" height="1.5" fill="currentColor" />
-          </svg>
+          <Icon name="minimize" />
         </button>
         <button
           type="button"
@@ -123,18 +89,7 @@ const TitleBar = ({
           title="Close"
           aria-label="Close"
         >
-          <svg
-            viewBox="0 0 16 16"
-            width="12"
-            height="12"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-          >
-            <line x1="4" y1="4" x2="12" y2="12" />
-            <line x1="12" y1="4" x2="4" y2="12" />
-          </svg>
+          <Icon name="close" />
         </button>
       </div>
     </header>

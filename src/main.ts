@@ -19,6 +19,7 @@ import {
   waitForPendingSessionOperations,
 } from './session-store';
 import type { ClearResult, SaveResult, SessionState } from './types/session';
+import type { ClipboardImageWriteResult } from './types/quick-update';
 import {
   MAX_IMAGE_DIMENSION_PX,
   MAX_IMAGE_PIXEL_AREA,
@@ -182,14 +183,16 @@ ipcMain.handle(IPC_CHANNELS.READ_CLIPBOARD_IMAGE, (event) => {
   return image.toDataURL();
 });
 
-ipcMain.handle(IPC_CHANNELS.WRITE_CLIPBOARD_IMAGE, (event, dataUrl: unknown): boolean => {
-  if (!isFromMainWindow(event)) return false;
+ipcMain.handle(IPC_CHANNELS.WRITE_CLIPBOARD_IMAGE, (event, dataUrl: unknown): ClipboardImageWriteResult => {
+  if (!isFromMainWindow(event)) return { ok: false, error: 'Clipboard request denied.' };
   const validation = validateImageDataUrl(dataUrl);
-  if (!validation.ok || typeof dataUrl !== 'string') return false;
+  if (!validation.ok || typeof dataUrl !== 'string') {
+    return { ok: false, error: validation.error ?? 'Invalid image payload.' };
+  }
 
   try {
     const image = nativeImage.createFromDataURL(dataUrl.trim());
-    if (image.isEmpty()) return false;
+    if (image.isEmpty()) return { ok: false, error: 'Electron could not decode the image.' };
     const { width, height } = image.getSize();
     if (
       width <= 0 ||
@@ -198,13 +201,18 @@ ipcMain.handle(IPC_CHANNELS.WRITE_CLIPBOARD_IMAGE, (event, dataUrl: unknown): bo
       height > MAX_IMAGE_DIMENSION_PX ||
       width * height > MAX_IMAGE_PIXEL_AREA
     ) {
-      return false;
+      return { ok: false, error: 'Image dimensions exceed safe clipboard bounds.' };
     }
     clipboard.writeImage(image);
-    return true;
+    const pasted = clipboard.readImage();
+    const pastedSize = pasted.getSize();
+    if (pasted.isEmpty() || pastedSize.width !== width || pastedSize.height !== height) {
+      return { ok: false, error: 'The clipboard did not return the expected image after writing.' };
+    }
+    return { ok: true };
   } catch (error) {
     console.warn('[quick-update] Could not write image to clipboard:', error);
-    return false;
+    return { ok: false, error: 'Could not write or verify the operating system clipboard.' };
   }
 });
 

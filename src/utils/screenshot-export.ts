@@ -11,15 +11,13 @@ export const MAX_IMAGE_PIXEL_AREA = 33_554_432; // ~33.5 MP (e.g. 8K UHD)
 
 /**
  * Contact sheet batching & canvas memory guardrails.
- * - `MAX_SCREENSHOTS_PER_BATCH`: keeps each contact sheet legible and easy for
- *   external AI vision models to read.
  * - `MAX_SHEET_WIDTH` / `MAX_SHEET_HEIGHT` / `MAX_SHEET_PIXEL_AREA`: prevent oversized
  *   canvas allocations even when users capture 4K/5K screenshots.
  */
-export const MAX_SCREENSHOTS_PER_BATCH = 4;
 export const CONTACT_SHEET_WIDTH = 1_280;
 export const MAX_SHEET_HEIGHT = 4_096;
-export const MAX_SHEET_PIXEL_AREA = 12_000_000;
+// Leave room for PNG encoding overhead even at four bytes per pixel.
+export const MAX_SHEET_PIXEL_AREA = 4_500_000;
 
 export const SHEET_HEADER_HEIGHT = 86;
 export const SHEET_OUTER_PADDING = 24;
@@ -55,8 +53,7 @@ const decodeBase64Prefix = (base64: string, maxChars: number): Uint8Array => {
 };
 
 /**
- * Inspects actual decoded binary header bytes to verify magic bytes and extract
- * raster dimensions where possible (PNG, GIF, WEBP, JPEG).
+ * Checks raster signatures and reads dimensions from PNG and GIF headers.
  * Rejects spoofed MIME data URLs whose binary header does not match the declared format.
  */
 const inspectRasterHeader = (
@@ -79,7 +76,9 @@ const inspectRasterHeader = (
       bytes[4] === 0x0d &&
       bytes[5] === 0x0a &&
       bytes[6] === 0x1a &&
-      bytes[7] === 0x0a;
+      bytes[7] === 0x0a &&
+      bytes[8] === 0 && bytes[9] === 0 && bytes[10] === 0 && bytes[11] === 13 &&
+      bytes[12] === 0x49 && bytes[13] === 0x48 && bytes[14] === 0x44 && bytes[15] === 0x52;
     if (!isPng) {
       return { ok: false, error: 'Image payload does not have a valid PNG header.' };
     }
@@ -248,6 +247,18 @@ export interface ManifestResolutionResult {
   error?: string;
 }
 
+export const matchesAttachmentManifest = (
+  manifest: readonly PromptAttachmentManifestEntry[],
+  expected: readonly PromptAttachmentManifestEntry[],
+): boolean => manifest.length === expected.length && manifest.every((item, index) => {
+  const entry = expected[index];
+  return item.attachmentId === entry.attachmentId &&
+    item.updateId === entry.updateId &&
+    item.updateNumber === entry.updateNumber &&
+    item.label === entry.label &&
+    item.role === entry.role;
+});
+
 /**
  * Resolves every entry in the prompt's `attachmentManifest` by stable `attachmentId`,
  * `updateId`, and `role` against the current updates in the session.
@@ -259,6 +270,7 @@ export interface ManifestResolutionResult {
 export const resolveManifestAttachments = (
   updates: readonly Update[],
   manifest: readonly PromptAttachmentManifestEntry[],
+  expectedManifest?: readonly PromptAttachmentManifestEntry[],
 ): ManifestResolutionResult => {
   const updateById = new Map<string, Update>();
   for (const update of updates) {
@@ -268,6 +280,7 @@ export const resolveManifestAttachments = (
   const evidence: ResolvedManifestAttachment[] = [];
   const reference: ResolvedManifestAttachment[] = [];
   const missingLabels: string[] = [];
+  const invalidImages: string[] = [];
 
   for (const entry of manifest) {
     const sourceUpdate = updateById.get(entry.updateId);
@@ -293,6 +306,7 @@ export const resolveManifestAttachments = (
     const validation = validateImageDataUrl(matchedShot.dataUrl);
     if (!validation.ok) {
       missingLabels.push(entry.label);
+      invalidImages.push(`${entry.label}: ${validation.error}`);
       continue;
     }
 
@@ -319,7 +333,19 @@ export const resolveManifestAttachments = (
       evidence,
       reference,
       missingLabels,
-      error: `Attachment mismatch for ${missingLabels.join(', ')}. Regenerate the prompt first.`,
+      error: invalidImages.length > 0
+        ? `Screenshot export blocked. ${invalidImages.join(' ')}`
+        : `Attachment mismatch for ${missingLabels.join(', ')}. Regenerate the prompt first.`,
+    };
+  }
+
+  if (expectedManifest && !matchesAttachmentManifest(manifest, expectedManifest)) {
+    return {
+      ok: false,
+      evidence,
+      reference,
+      missingLabels,
+      error: 'The attachment manifest is outdated. Regenerate the prompt before copying.',
     };
   }
 
@@ -353,8 +379,10 @@ export interface ContactSheetItemPlacement {
   drawHeight: number;
 }
 
+export type ContactSheetGroup = ScreenshotRole | 'all';
+
 export interface ContactSheetBatchLayout {
-  role: ScreenshotRole;
+  role: ContactSheetGroup;
   batchIndex: number;
   totalBatches: number;
   sheetWidth: number;
@@ -396,48 +424,38 @@ export interface BatchSplitOptions {
 }
 
 /**
- * Splits a list of measured screenshots of a single role ('evidence' or 'reference')
+ * Splits a list of measured screenshots
  * into one or more contact-sheet batches that respect item count, sheet height, and
  * pixel area memory limits while preserving every screenshot in deterministic order.
  */
 export const buildContactSheetBatchLayouts = (
-  role: ScreenshotRole,
+  role: ContactSheetGroup,
   attachments: readonly MeasuredManifestAttachment[],
   options: BatchSplitOptions = {},
 ): ContactSheetBatchLayout[] => {
   if (attachments.length === 0) return [];
 
-  const maxItemsPerBatch = Math.max(
-    1,
-    options.maxItemsPerBatch ?? MAX_SCREENSHOTS_PER_BATCH,
-  );
+  const maxItemsPerBatch = Math.max(1, options.maxItemsPerBatch ?? attachments.length);
   const sheetWidth = Math.max(400, options.sheetWidth ?? CONTACT_SHEET_WIDTH);
-  const maxSheetHeight = Math.max(
-    600,
-    options.maxSheetHeight ?? MAX_SHEET_HEIGHT,
-  );
-  const maxPixelArea = Math.max(
-    500_000,
-    options.maxSheetPixelArea ?? MAX_SHEET_PIXEL_AREA,
-  );
   const effectiveMaxHeight = Math.min(
-    maxSheetHeight,
-    Math.floor(maxPixelArea / sheetWidth),
+    options.maxSheetHeight ?? MAX_SHEET_HEIGHT,
+    MAX_SHEET_HEIGHT,
+    Math.floor(Math.min(options.maxSheetPixelArea ?? MAX_SHEET_PIXEL_AREA, MAX_SHEET_PIXEL_AREA) / sheetWidth),
   );
 
   const cardWidth = sheetWidth - SHEET_OUTER_PADDING * 2;
   const maxImageWidth = cardWidth - SHEET_CARD_PADDING * 2;
-  const maxImageHeight = Math.max(
-    160,
-    Math.min(
-      options.maxCardImageHeight ?? MAX_CARD_IMAGE_HEIGHT,
-      effectiveMaxHeight -
-        SHEET_HEADER_HEIGHT -
-        SHEET_OUTER_PADDING * 2 -
-        SHEET_CARD_HEADER_HEIGHT -
-        SHEET_CARD_PADDING * 2,
-    ),
+  const maxImageHeight = Math.min(
+    options.maxCardImageHeight ?? MAX_CARD_IMAGE_HEIGHT,
+    effectiveMaxHeight -
+      SHEET_HEADER_HEIGHT -
+      SHEET_OUTER_PADDING * 2 -
+      SHEET_CARD_HEADER_HEIGHT -
+      SHEET_CARD_PADDING * 2,
   );
+  if (maxImageHeight < 1 || sheetWidth > MAX_IMAGE_DIMENSION_PX) {
+    throw new Error('Contact sheet limits leave no room for a screenshot.');
+  }
 
   // First pass: group items into batches without exceeding `maxItemsPerBatch` or `effectiveMaxHeight`.
   const rawBatches: {
@@ -489,7 +507,9 @@ export const buildContactSheetBatchLayouts = (
 
   const totalBatches = rawBatches.length;
   const roleHeading =
-    role === 'reference'
+    role === 'all'
+      ? 'ALL SCREENSHOTS'
+      : role === 'reference'
       ? 'REFERENCE SCREENSHOTS (Desired Design / Expected Result)'
       : 'EVIDENCE SCREENSHOTS (Current State / Observed Issue)';
 
@@ -549,14 +569,16 @@ export const buildContactSheetBatchLayouts = (
   });
 };
 
-/**
- * Bounded WeakMap/Map cache for decoded image dimensions so planning contact-sheet
- * batches does not re-decode unchanged images repeatedly.
- */
-const dimensionCache = new Map<
-  string,
-  { dataUrl: string; naturalWidth: number; naturalHeight: number }
+const dimensionCache = new WeakMap<
+  ResolvedManifestAttachment,
+  { naturalWidth: number; naturalHeight: number }
 >();
+
+export const isPromptExportLocked = (
+  prompt: string,
+  isStale: boolean,
+  manifestError: string | null,
+): boolean => !prompt.trim() || isStale || Boolean(manifestError);
 
 /**
  * Loads an image element in the browser renderer from a validated data URL.
@@ -587,81 +609,88 @@ const loadBrowserImage = (dataUrl: string): Promise<HTMLImageElement> =>
     img.src = dataUrl;
   });
 
-/**
- * Measures all resolved attachments of a role in the browser renderer and returns
- * their deterministic contact-sheet batch layouts using cached dimensions when available.
- */
+const loadAttachmentImage = async (item: ResolvedManifestAttachment) => {
+  try {
+    return await loadBrowserImage(item.dataUrl.trim());
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'Image decoding failed.';
+    throw new Error(`${item.label}: ${reason}`);
+  }
+};
+
+const encodeClipboardPng = (canvas: HTMLCanvasElement): string => {
+  const dataUrl = canvas.toDataURL('image/png');
+  const validation = validateImageDataUrl(dataUrl);
+  if (!validation.ok) throw new Error(validation.error);
+  return dataUrl;
+};
+
+export const prepareOriginalScreenshotForClipboard = async (
+  item: ResolvedManifestAttachment,
+): Promise<string> => {
+  // Electron's native decoder accepts PNG and JPEG. Convert the displayed raster
+  // of WebP and GIF to PNG at its original dimensions without editing the source.
+  const source = item.dataUrl.trim();
+  if (source.startsWith('data:image/png;') || source.startsWith('data:image/jpeg;')) {
+    return source;
+  }
+
+  const image = await loadAttachmentImage(item);
+  const canvas = document.createElement('canvas');
+  canvas.width = image.naturalWidth;
+  canvas.height = image.naturalHeight;
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D context is unavailable.');
+    ctx.drawImage(image, 0, 0);
+    return encodeClipboardPng(canvas);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'Image conversion failed.';
+    throw new Error(`Could not prepare original ${item.label} for the clipboard. ${reason}`);
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+};
+
 export const planContactSheetBatchesInBrowser = async (
-  role: ScreenshotRole,
+  role: ContactSheetGroup,
   attachments: readonly ResolvedManifestAttachment[],
-  decodeImages = false,
-): Promise<{
-  layouts: ContactSheetBatchLayout[];
-  imagesById: Map<string, HTMLImageElement>;
-}> => {
-  const imagesById = new Map<string, HTMLImageElement>();
+): Promise<ContactSheetBatchLayout[]> => {
   const measured: MeasuredManifestAttachment[] = [];
 
   for (const item of attachments) {
-    const cached = dimensionCache.get(item.attachmentId);
-    if (!decodeImages && cached && cached.dataUrl === item.dataUrl) {
-      measured.push({
-        ...item,
-        naturalWidth: cached.naturalWidth,
-        naturalHeight: cached.naturalHeight,
-      });
-      continue;
+    let dimensions = dimensionCache.get(item);
+    if (!dimensions) {
+      const { naturalWidth, naturalHeight } = await loadAttachmentImage(item);
+      dimensions = { naturalWidth, naturalHeight };
+      dimensionCache.set(item, dimensions);
     }
-
-    const img = await loadBrowserImage(item.dataUrl);
-    imagesById.set(item.attachmentId, img);
-    dimensionCache.set(item.attachmentId, {
-      dataUrl: item.dataUrl,
-      naturalWidth: img.naturalWidth,
-      naturalHeight: img.naturalHeight,
-    });
-    measured.push({
-      ...item,
-      naturalWidth: img.naturalWidth,
-      naturalHeight: img.naturalHeight,
-    });
+    measured.push({ ...item, ...dimensions });
   }
 
-  // Keep dimension cache bounded
-  if (dimensionCache.size > 200) {
-    const activeIds = new Set(attachments.map((a) => a.attachmentId));
-    for (const key of dimensionCache.keys()) {
-      if (!activeIds.has(key)) dimensionCache.delete(key);
-    }
-  }
-
-  const layouts = buildContactSheetBatchLayouts(role, measured);
-  return { layouts, imagesById };
+  return buildContactSheetBatchLayouts(role, measured);
 };
 
 /**
  * Renders a single `ContactSheetBatchLayout` into a PNG data URL in memory using
- * an offscreen HTMLCanvasElement and immediately releases canvas backing memory.
+ * an offscreen HTMLCanvasElement. Load and draw each image in the selected batch
+ * in turn, independently of the cached dimensions used for planning.
  */
-export const renderContactSheetBatchToDataUrl = (
+export const renderContactSheetBatchToDataUrl = async (
   layout: ContactSheetBatchLayout,
-  imagesById: ReadonlyMap<string, HTMLImageElement>,
-): string => {
+  attachments: readonly ResolvedManifestAttachment[],
+): Promise<string> => {
+  const attachmentsByLabel = new Map(attachments.map((item) => [item.label, item]));
   const canvas = document.createElement('canvas');
   canvas.width = layout.sheetWidth;
   canvas.height = layout.sheetHeight;
 
   try {
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) {
       throw new Error('Canvas 2D context is unavailable.');
     }
-
-    const isReference = layout.role === 'reference';
-    const accentColor = isReference ? '#38bdf8' : '#f59e0b';
-    const accentBadgeBg = isReference
-      ? 'rgba(56, 189, 248, 0.18)'
-      : 'rgba(245, 158, 11, 0.18)';
 
     // Sheet background (always dark contrast so contact sheets are uniformly legible)
     ctx.fillStyle = '#16171a';
@@ -670,7 +699,7 @@ export const renderContactSheetBatchToDataUrl = (
     // Sheet top banner
     ctx.fillStyle = '#202226';
     ctx.fillRect(0, 0, layout.sheetWidth, SHEET_HEADER_HEIGHT - 12);
-    ctx.fillStyle = accentColor;
+    ctx.fillStyle = layout.role === 'all' ? '#a1a1aa' : layout.role === 'reference' ? '#38bdf8' : '#f59e0b';
     ctx.fillRect(0, SHEET_HEADER_HEIGHT - 14, layout.sheetWidth, 3);
 
     // Sheet title & subtitle
@@ -687,10 +716,14 @@ export const renderContactSheetBatchToDataUrl = (
 
     // Render each screenshot card
     for (const item of layout.items) {
-      const img = imagesById.get(item.attachmentId);
-      if (!img) {
-        throw new Error(`Missing decoded image for ${item.label}.`);
+      const source = attachmentsByLabel.get(item.label);
+      if (!source || source.attachmentId !== item.attachmentId || source.role !== item.role || source.updateNumber !== item.updateNumber) {
+        throw new Error(`Missing screenshot for ${item.label}.`);
       }
+      const img = await loadAttachmentImage(source);
+      const isReference = item.role === 'reference';
+      const accentColor = isReference ? '#38bdf8' : '#f59e0b';
+      const accentBadgeBg = isReference ? 'rgba(56, 189, 248, 0.18)' : 'rgba(245, 158, 11, 0.18)';
 
       // Card container
       ctx.fillStyle = '#232529';
@@ -771,7 +804,7 @@ export const renderContactSheetBatchToDataUrl = (
       );
     }
 
-    return canvas.toDataURL('image/png');
+    return encodeClipboardPng(canvas);
   } finally {
     // Release backing bitmap memory immediately after encoding
     canvas.width = 0;

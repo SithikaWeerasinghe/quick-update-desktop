@@ -6,6 +6,8 @@ import type {
   Update,
 } from '../types/session';
 import { formatAttachmentLabel, formatUpdateTimestamp } from '../utils/update-model';
+import { isPlainEnter } from '../utils/workspace-shortcuts';
+import Icon from './Icon';
 
 interface UpdateCardProps {
   update: Update;
@@ -72,13 +74,6 @@ const UpdateCard = ({
     noteRef.current?.focus();
     onFocusHandled();
   }, [shouldFocus, onFocusHandled]);
-
-  useEffect(() => {
-    const field = noteRef.current;
-    if (!field) return;
-    field.style.height = 'auto';
-    field.style.height = `${field.scrollHeight}px`;
-  }, [update.note]);
 
   const label = `Update ${String(index + 1).padStart(2, '0')}`;
   const timeDisplay = formatUpdateTimestamp(update.createdAt);
@@ -153,28 +148,31 @@ const UpdateCard = ({
         <div className="update-card__actions">
           <button
             type="button"
-            className="mini-action"
+            className="icon-button"
             onClick={() => onPasteScreenshot('evidence')}
+            aria-label="Paste Evidence screenshot into this update"
             title="Paste Evidence screenshot into this update (Ctrl+V when focused)"
           >
-            +Evid
+            <Icon name="image" className="text-evidence" />
           </button>
           <button
             type="button"
-            className="mini-action"
+            className="icon-button"
             onClick={() => onPasteScreenshot('reference')}
+            aria-label="Paste Reference screenshot into this update"
             title="Paste Reference screenshot into this update (Ctrl+Shift+V when focused)"
           >
-            +Ref
+            <Icon name="images" className="text-reference" />
           </button>
           <button
             type="button"
-            className={`mini-action${showUrlForm ? ' is-active' : ''}`}
+            className={`icon-button${showUrlForm ? ' is-active' : ''}`}
             onClick={handleToggleUrlForm}
             aria-expanded={showUrlForm}
             title="Add reference URL to this update"
+            aria-label="Add reference URL to this update"
           >
-            +URL
+            <Icon name="link" />
           </button>
           <button
             type="button"
@@ -183,18 +181,7 @@ const UpdateCard = ({
             title={`Remove ${label}`}
             aria-label={`Remove ${label}`}
           >
-            <svg
-              viewBox="0 0 16 16"
-              width="11"
-              height="11"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-            >
-              <line x1="4" y1="4" x2="12" y2="12" />
-              <line x1="12" y1="4" x2="4" y2="12" />
-            </svg>
+            <Icon name="trash" />
           </button>
         </div>
       </header>
@@ -205,7 +192,8 @@ const UpdateCard = ({
         value={update.note}
         onChange={(event) => onNoteChange(event.target.value)}
         placeholder="Add or edit note for this update…"
-        rows={2}
+        rows={1}
+        aria-label={`Note for ${label}`}
       />
 
       {showUrlForm && (
@@ -221,9 +209,9 @@ const UpdateCard = ({
                 if (urlError) setUrlError(null);
               }}
               onKeyDown={(event) => {
-                if (event.key === 'Enter') {
+                if (isPlainEnter(event.nativeEvent)) {
                   event.preventDefault();
-                  handleSubmitNewUrl();
+                  if (!event.repeat) handleSubmitNewUrl();
                 } else if (event.key === 'Escape') {
                   event.preventDefault();
                   event.stopPropagation();
@@ -240,9 +228,9 @@ const UpdateCard = ({
               value={labelValue}
               onChange={(event) => setLabelValue(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === 'Enter') {
+                if (isPlainEnter(event.nativeEvent)) {
                   event.preventDefault();
-                  handleSubmitNewUrl();
+                  if (!event.repeat) handleSubmitNewUrl();
                 } else if (event.key === 'Escape') {
                   event.preventDefault();
                   event.stopPropagation();
@@ -269,38 +257,38 @@ const UpdateCard = ({
         </div>
       )}
 
-      {update.evidenceScreenshots.length > 0 && (
-        <div className="shot-group">
-          <div className="shot-group__header">
-            <span className="shot-group__label shot-group__label--evidence">
-              Evidence ({update.evidenceScreenshots.length})
-            </span>
-          </div>
-          <div className="thumb-strip">
-            {update.evidenceScreenshots.map((shot, idx) => {
+      {(update.evidenceScreenshots.length > 0 || update.referenceScreenshots.length > 0) && (
+        <div className="thumb-strip update-card__shots" aria-label={`Screenshots for ${label}`}>
+          {(['evidence', 'reference'] as const).flatMap((role) => {
+            const shots = role === 'evidence' ? update.evidenceScreenshots : update.referenceScreenshots;
+            const roleLabel = role === 'evidence' ? 'Evidence' : 'Reference';
+            const nextRole = role === 'evidence' ? 'Reference' : 'Evidence';
+            return shots.map((shot, idx) => {
               const badge = getBadgeLabel(shot, idx);
               return (
-                <div key={shot.id} className="thumb-card thumb-card--evidence">
+                <div key={shot.id} className={`thumb-card thumb-card--${role}`}>
                   <button
                     type="button"
                     className="thumb-card__preview"
                     onClick={() => onPreviewScreenshot(shot, badge, label)}
-                    title={`Click to enlarge ${badge} (Evidence)`}
+                    title={`Preview ${badge} (${roleLabel})`}
                   >
                     <img
                       className="thumb-card__img"
                       src={shot.dataUrl}
-                      alt={`${label} ${badge} evidence screenshot`}
+                      loading="lazy"
+                      alt={`${label} ${badge} ${roleLabel} screenshot`}
                     />
                   </button>
                   <div className="thumb-card__bar">
                     <button
                       type="button"
-                      className="role-chip role-chip--evidence"
+                      className={`role-chip role-chip--${role}`}
                       onClick={() => onToggleScreenshotRole(shot.id)}
-                      title="Evidence screenshot — click to switch to Reference"
+                      title={`Switch ${badge} to ${nextRole}`}
+                      aria-label={`Switch ${badge} to ${nextRole}`}
                     >
-                      {badge} · Evid
+                      {badge}
                     </button>
                     <button
                       type="button"
@@ -309,63 +297,13 @@ const UpdateCard = ({
                       title={`Remove ${badge}`}
                       aria-label={`Remove ${badge}`}
                     >
-                      ×
+                      <Icon name="close" />
                     </button>
                   </div>
                 </div>
               );
-            })}
-          </div>
-        </div>
-      )}
-
-      {update.referenceScreenshots.length > 0 && (
-        <div className="shot-group">
-          <div className="shot-group__header">
-            <span className="shot-group__label shot-group__label--reference">
-              Reference ({update.referenceScreenshots.length})
-            </span>
-          </div>
-          <div className="thumb-strip">
-            {update.referenceScreenshots.map((shot, idx) => {
-              const badge = getBadgeLabel(shot, idx);
-              return (
-                <div key={shot.id} className="thumb-card thumb-card--reference">
-                  <button
-                    type="button"
-                    className="thumb-card__preview"
-                    onClick={() => onPreviewScreenshot(shot, badge, label)}
-                    title={`Click to enlarge ${badge} (Reference)`}
-                  >
-                    <img
-                      className="thumb-card__img"
-                      src={shot.dataUrl}
-                      alt={`${label} ${badge} reference screenshot`}
-                    />
-                  </button>
-                  <div className="thumb-card__bar">
-                    <button
-                      type="button"
-                      className="role-chip role-chip--reference"
-                      onClick={() => onToggleScreenshotRole(shot.id)}
-                      title="Reference screenshot — click to switch to Evidence"
-                    >
-                      {badge} · Ref
-                    </button>
-                    <button
-                      type="button"
-                      className="thumb-card__remove"
-                      onClick={() => onRemoveScreenshot(shot.id)}
-                      title={`Remove ${badge}`}
-                      aria-label={`Remove ${badge}`}
-                    >
-                      ×
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+            });
+          })}
         </div>
       )}
 
@@ -385,9 +323,9 @@ const UpdateCard = ({
                         if (editUrlError) setEditUrlError(null);
                       }}
                       onKeyDown={(event) => {
-                        if (event.key === 'Enter') {
+                        if (isPlainEnter(event.nativeEvent)) {
                           event.preventDefault();
-                          handleSaveEditLink(link.id);
+                          if (!event.repeat) handleSaveEditLink(link.id);
                         } else if (event.key === 'Escape') {
                           event.preventDefault();
                           event.stopPropagation();
@@ -403,9 +341,9 @@ const UpdateCard = ({
                       value={editLabelValue}
                       onChange={(event) => setEditLabelValue(event.target.value)}
                       onKeyDown={(event) => {
-                        if (event.key === 'Enter') {
+                        if (isPlainEnter(event.nativeEvent)) {
                           event.preventDefault();
-                          handleSaveEditLink(link.id);
+                          if (!event.repeat) handleSaveEditLink(link.id);
                         } else if (event.key === 'Escape') {
                           event.preventDefault();
                           event.stopPropagation();

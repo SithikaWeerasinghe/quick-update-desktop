@@ -1,12 +1,19 @@
-import { useEffect, useRef, useState } from 'react';
+import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import type { ReferenceLink, ScreenshotAttachment, ScreenshotRole } from '../types/session';
 import { formatDraftAttachmentLabel } from '../utils/update-model';
+import { isPlainEnter } from '../utils/workspace-shortcuts';
+import Icon from './Icon';
 
 export interface QuickCaptureDraft {
   note: string;
   evidenceScreenshots: ScreenshotAttachment[];
   referenceScreenshots: ScreenshotAttachment[];
   referenceUrls: ReferenceLink[];
+}
+
+export interface QuickCaptureHandle {
+  focusNote: () => void;
+  focusReferenceUrl: () => void;
 }
 
 interface QuickCaptureProps {
@@ -36,7 +43,7 @@ interface QuickCaptureProps {
   onCommitUpdate: () => void;
 }
 
-const QuickCapture = ({
+const QuickCapture = forwardRef<QuickCaptureHandle, QuickCaptureProps>(({
   draft,
   committedEvidenceCount,
   committedReferenceCount,
@@ -57,7 +64,7 @@ const QuickCapture = ({
   onUpdateReferenceUrl,
   onRemoveReferenceUrl,
   onCommitUpdate,
-}: QuickCaptureProps) => {
+}, ref) => {
   const noteRef = useRef<HTMLTextAreaElement>(null);
   const urlInputRef = useRef<HTMLInputElement>(null);
 
@@ -68,32 +75,21 @@ const QuickCapture = ({
   const [editLabelValue, setEditLabelValue] = useState('');
   const [editUrlError, setEditUrlError] = useState<string | null>(null);
 
-  useEffect(() => {
-    const field = noteRef.current;
-    if (!field) return;
-    field.style.height = 'auto';
-    field.style.height = `${Math.min(field.scrollHeight, 100)}px`;
-  }, [draft.note]);
-
-  // If parent validation flags an error on a pending URL (for example when the user
-  // clicks "Generate AI Prompt →" with an invalid pending URL), ensure the URL form is visible.
-  useEffect(() => {
-    if (pendingUrlError) {
+  useImperativeHandle(ref, () => ({
+    focusNote: () => noteRef.current?.focus(),
+    focusReferenceUrl: () => {
       setShowUrlForm(true);
-      window.setTimeout(() => urlInputRef.current?.focus(), 0);
-    }
-  }, [pendingUrlError]);
+      urlInputRef.current?.focus();
+    },
+  }), []);
+
+  useLayoutEffect(() => {
+    if (showUrlForm) urlInputRef.current?.focus();
+  }, [showUrlForm]);
 
   const handleToggleUrlForm = () => {
-    setShowUrlForm((prev) => {
-      const next = !prev;
-      if (next) {
-        window.setTimeout(() => urlInputRef.current?.focus(), 0);
-      } else {
-        onClearPendingUrlError();
-      }
-      return next;
-    });
+    if (showUrlForm) onClearPendingUrlError();
+    setShowUrlForm(!showUrlForm);
   };
 
   const handleSubmitNewUrl = () => {
@@ -126,23 +122,6 @@ const QuickCapture = ({
     setEditUrlError(null);
   };
 
-  const handleCommit = () => {
-    // If the user typed a URL into the open URL input and clicked Add Update directly,
-    // validate and include it rather than silently discarding unsaved input.
-    if (pendingUrlValue.trim().length > 0) {
-      const urlResult = onAddReferenceUrl(pendingUrlValue, pendingLabelValue);
-      if (!urlResult.ok) {
-        setShowUrlForm(true);
-        return;
-      }
-      onPendingUrlChange('');
-      onPendingLabelChange('');
-      onClearPendingUrlError();
-    }
-
-    onCommitUpdate();
-  };
-
   const hasAttachments =
     draft.evidenceScreenshots.length > 0 ||
     draft.referenceScreenshots.length > 0 ||
@@ -157,12 +136,15 @@ const QuickCapture = ({
       onFocusCapture={onFocusCapture}
       onClick={onFocusCapture}
     >
+      <h1 className="quick-capture__heading">Quick capture</h1>
       <textarea
         ref={noteRef}
         className="note-input quick-capture__note"
         value={draft.note}
         onChange={(event) => onNoteChange(event.target.value)}
-        placeholder="Quick note, requirement or bug… (Ctrl+Enter to add update)"
+        placeholder="Write a note, requirement, or issue…"
+        aria-label="Quick capture note"
+        title="Add update with Ctrl+T or Ctrl+Enter"
         rows={2}
       />
 
@@ -170,42 +152,45 @@ const QuickCapture = ({
         <div className="quick-capture__tools">
           <button
             type="button"
-            className="button button--compact"
+            className="button button--compact button--quiet"
             onClick={() => onPasteScreenshot('evidence')}
             title="Paste Evidence screenshot from clipboard (Ctrl+V)"
           >
-            <span className="role-dot role-dot--evidence" aria-hidden="true" />
-            + Evidence
+            <Icon name="image" className="text-evidence" />
+            Evidence
           </button>
           <button
             type="button"
-            className="button button--compact"
+            className="button button--compact button--quiet"
             onClick={() => onPasteScreenshot('reference')}
             title="Paste Reference screenshot from clipboard (Ctrl+Shift+V)"
           >
-            <span className="role-dot role-dot--reference" aria-hidden="true" />
-            + Reference
+            <Icon name="images" className="text-reference" />
+            Reference
           </button>
           <button
             type="button"
-            className={`button button--compact${showUrlForm ? ' is-active' : ''}`}
+            className={`button button--compact button--quiet${showUrlForm ? ' is-active' : ''}`}
             onClick={handleToggleUrlForm}
             aria-expanded={showUrlForm}
-            title="Add a reference website URL"
+            title="Open reference URL input (Ctrl+L)"
+            aria-keyshortcuts="Control+L"
           >
-            + URL
+            <Icon name="link" />
+            URL
           </button>
         </div>
 
         <button
           type="button"
-          className="button button--primary button--compact"
-          onClick={handleCommit}
+          className="button button--tonal button--compact"
+          onClick={onCommitUpdate}
           disabled={!canCommitNow}
+          aria-keyshortcuts="Control+T Control+Enter"
           title={
             canCommitNow
-              ? 'Save update to session (Ctrl+Enter)'
-              : 'Add a note, screenshot or reference URL first'
+              ? 'Add Update (Ctrl+T or Ctrl+Enter)'
+              : 'Add a note, screenshot or reference URL first (Ctrl+T or Ctrl+Enter)'
           }
         >
           Add Update
@@ -225,9 +210,9 @@ const QuickCapture = ({
                 if (pendingUrlError) onClearPendingUrlError();
               }}
               onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey) {
+                if (isPlainEnter(event.nativeEvent)) {
                   event.preventDefault();
-                  handleSubmitNewUrl();
+                  if (!event.repeat) handleSubmitNewUrl();
                 } else if (event.key === 'Escape') {
                   event.preventDefault();
                   event.stopPropagation();
@@ -235,7 +220,7 @@ const QuickCapture = ({
                   onClearPendingUrlError();
                 }
               }}
-              placeholder="https://example.com/reference"
+              placeholder="Reference URL (Enter to add)"
               aria-label="Reference URL"
             />
             <input
@@ -244,9 +229,9 @@ const QuickCapture = ({
               value={pendingLabelValue}
               onChange={(event) => onPendingLabelChange(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey) {
+                if (isPlainEnter(event.nativeEvent)) {
                   event.preventDefault();
-                  handleSubmitNewUrl();
+                  if (!event.repeat) handleSubmitNewUrl();
                 } else if (event.key === 'Escape') {
                   event.preventDefault();
                   event.stopPropagation();
@@ -261,6 +246,7 @@ const QuickCapture = ({
               type="button"
               className="button button--compact"
               onClick={handleSubmitNewUrl}
+              title="Add reference URL (Enter)"
             >
               Add
             </button>
@@ -295,6 +281,7 @@ const QuickCapture = ({
                       <img
                         className="thumb-card__img"
                         src={shot.dataUrl}
+                        loading="lazy"
                         alt={`${badge} evidence screenshot`}
                       />
                     </button>
@@ -338,6 +325,7 @@ const QuickCapture = ({
                       <img
                         className="thumb-card__img"
                         src={shot.dataUrl}
+                        loading="lazy"
                         alt={`${badge} reference screenshot`}
                       />
                     </button>
@@ -382,9 +370,9 @@ const QuickCapture = ({
                             if (editUrlError) setEditUrlError(null);
                           }}
                           onKeyDown={(event) => {
-                            if (event.key === 'Enter') {
+                            if (isPlainEnter(event.nativeEvent)) {
                               event.preventDefault();
-                              handleSaveEditLink(link.id);
+                              if (!event.repeat) handleSaveEditLink(link.id);
                             } else if (event.key === 'Escape') {
                               event.preventDefault();
                               event.stopPropagation();
@@ -400,9 +388,9 @@ const QuickCapture = ({
                           value={editLabelValue}
                           onChange={(event) => setEditLabelValue(event.target.value)}
                           onKeyDown={(event) => {
-                            if (event.key === 'Enter') {
+                            if (isPlainEnter(event.nativeEvent)) {
                               event.preventDefault();
-                              handleSaveEditLink(link.id);
+                              if (!event.repeat) handleSaveEditLink(link.id);
                             } else if (event.key === 'Escape') {
                               event.preventDefault();
                               event.stopPropagation();
@@ -475,6 +463,8 @@ const QuickCapture = ({
       )}
     </section>
   );
-};
+});
+
+QuickCapture.displayName = 'QuickCapture';
 
 export default QuickCapture;

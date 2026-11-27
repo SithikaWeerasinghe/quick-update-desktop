@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Icon from './components/Icon';
 import TitleBar from './components/TitleBar';
 import QuickCapture from './components/QuickCapture';
-import type { QuickCaptureDraft } from './components/QuickCapture';
+import type { QuickCaptureDraft, QuickCaptureHandle } from './components/QuickCapture';
 import EmptyState from './components/EmptyState';
 import UpdateCard from './components/UpdateCard';
 import SummaryPanel from './components/SummaryPanel';
@@ -19,14 +20,17 @@ import type {
   Update,
   WorkspaceView,
 } from './types/session';
+import { getWorkspaceShortcut } from './utils/workspace-shortcuts';
 import { findImageInClipboard, readFileAsDataUrl } from './utils/clipboard';
 import {
+  buildPromptSnapshot,
   DEFAULT_PROMPT_TEMPLATE,
   generateLocalPrompt,
   isPromptSnapshotStale,
   resolvePromptWorkspaceEntryAction,
 } from './utils/prompt-generator';
 import {
+  matchesAttachmentManifest,
   resolveManifestAttachments,
   validateImageDataUrl,
 } from './utils/screenshot-export';
@@ -58,6 +62,31 @@ const createEmptyDraft = (): QuickCaptureDraft => ({
   referenceUrls: [],
 });
 
+const prepareDraftReferenceLink = (
+  links: readonly ReferenceLink[],
+  rawUrl: string,
+  rawLabel?: string,
+): { ok: true; link: ReferenceLink } | { ok: false; error: string } => {
+  const validation = validateReferenceUrl(rawUrl, rawLabel);
+  if (!validation.ok || !validation.url) {
+    return { ok: false, error: validation.error ?? 'Invalid reference URL.' };
+  }
+  if (links.length >= MAX_REFERENCES_PER_UPDATE) {
+    return { ok: false, error: 'Maximum reference URLs reached for this update.' };
+  }
+  if (hasDuplicateReferenceUrl(links, validation.url)) {
+    return { ok: false, error: 'This reference URL has already been added.' };
+  }
+  return {
+    ok: true,
+    link: {
+      id: crypto.randomUUID(),
+      url: validation.url,
+      ...(validation.label !== undefined ? { label: validation.label } : {}),
+    },
+  };
+};
+
 const App = () => {
   const [activeView, setActiveView] = useState<WorkspaceView>('capture');
   const [pinned, setPinned] = useState(false);
@@ -74,12 +103,16 @@ const App = () => {
   const [previewItem, setPreviewItem] = useState<PreviewScreenshotItem | null>(null);
   const [promptManuallyEdited, setPromptManuallyEdited] = useState(false);
 
+  const quickCaptureRef = useRef<QuickCaptureHandle>(null);
+  const copyPromptButtonRef = useRef<HTMLButtonElement>(null);
   const captureListRef = useRef<HTMLDivElement>(null);
   const savedCaptureScrollTopRef = useRef(0);
   const draftClosingCommittedRef = useRef(false);
 
-  const activeViewRef = useRef(activeView);
-  activeViewRef.current = activeView;
+  const isModalOpen = Boolean(previewItem || confirmingClear || pendingRegenerateTemplate !== null);
+  const captureInputEnabled = activeView === 'capture' && !isModalOpen;
+  const captureInputEnabledRef = useRef(captureInputEnabled);
+  captureInputEnabledRef.current = captureInputEnabled;
 
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -95,7 +128,6 @@ const App = () => {
 
   const {
     session,
-    restoredPreviousSession,
     saveStatus,
     saveError,
     addCapturedUpdate,
@@ -121,10 +153,6 @@ const App = () => {
   useEffect(() => {
     window.quickUpdate.getAlwaysOnTop().then(setPinned);
   }, []);
-
-  useEffect(() => {
-    if (restoredPreviousSession) setToast('Previous session restored.');
-  }, [restoredPreviousSession]);
 
   // Restore scroll position when returning to the Capture workspace.
   useEffect(() => {
@@ -258,42 +286,23 @@ const App = () => {
       rawUrl: string,
       rawLabel?: string,
     ): { ok: boolean; link?: ReferenceLink; error?: string } => {
-      const validation = validateReferenceUrl(rawUrl, rawLabel);
-      if (!validation.ok || !validation.url) {
-        const err = validation.error ?? 'Invalid reference URL.';
-        setPendingUrlError(err);
-        return { ok: false, error: err };
+      const prepared = prepareDraftReferenceLink(draftRef.current.referenceUrls, rawUrl, rawLabel);
+      if (prepared.ok === false) {
+        setPendingUrlError(prepared.error);
+        return prepared;
       }
-
-      const currentLinks = draftRef.current.referenceUrls;
-      if (currentLinks.length >= MAX_REFERENCES_PER_UPDATE) {
-        const err = 'Maximum reference URLs reached for this update.';
-        setPendingUrlError(err);
-        return { ok: false, error: err };
-      }
-
-      if (hasDuplicateReferenceUrl(currentLinks, validation.url)) {
-        const err = 'This reference URL has already been added.';
-        setPendingUrlError(err);
-        return { ok: false, error: err };
-      }
-
-      const newLink: ReferenceLink = {
-        id: crypto.randomUUID(),
-        url: validation.url,
-        ...(validation.label !== undefined ? { label: validation.label } : {}),
-      };
+      const { link } = prepared;
 
       setDraft((prev) => {
-        if (hasDuplicateReferenceUrl(prev.referenceUrls, newLink.url)) return prev;
+        if (hasDuplicateReferenceUrl(prev.referenceUrls, link.url)) return prev;
         return {
           ...prev,
-          referenceUrls: [...prev.referenceUrls, newLink],
+          referenceUrls: [...prev.referenceUrls, link],
         };
       });
       setPendingUrlError(null);
 
-      return { ok: true, link: newLink };
+      return prepared;
     },
     [],
   );
@@ -339,28 +348,6 @@ const App = () => {
       referenceUrls: prev.referenceUrls.filter((link) => link.id !== referenceId),
     }));
   }, []);
-
-  const handleCommitDraft = useCallback(() => {
-    const current = draftRef.current;
-    const saved = addCapturedUpdate({
-      note: current.note,
-      evidenceScreenshots: current.evidenceScreenshots,
-      referenceScreenshots: current.referenceScreenshots,
-      referenceUrls: current.referenceUrls,
-    });
-
-    if (!saved) {
-      setToast('Add a note, screenshot or valid URL first.');
-      return;
-    }
-
-    setDraft(createEmptyDraft());
-    setPendingUrlValue('');
-    setPendingLabelValue('');
-    setPendingUrlError(null);
-    setActiveTargetId(null);
-    setToast('Update added.');
-  }, [addCapturedUpdate]);
 
   // Ensure any unsaved valid draft is committed exactly once on window close
   // (whether triggered by PREPARE_CLOSE IPC or beforeunload).
@@ -455,115 +442,45 @@ const App = () => {
 
   const handlePasteFromClipboardIpc = useCallback(
     async (role: ScreenshotRole, explicitTargetUpdateId?: string | null) => {
-      const dataUrl = await window.quickUpdate.readClipboardImage();
-      if (!dataUrl) {
-        setToast('No image in clipboard.');
-        return;
+      if (!captureInputEnabledRef.current) return;
+      const targetId = explicitTargetUpdateId === undefined
+        ? activeTargetIdRef.current
+        : explicitTargetUpdateId;
+
+      try {
+        const dataUrl = await window.quickUpdate.readClipboardImage();
+        if (!captureInputEnabledRef.current) return;
+        if (dataUrl) {
+          routeImageDataUrl(dataUrl, role, targetId);
+        } else {
+          setToast('No image in clipboard.');
+        }
+      } catch {
+        setToast('Could not read the clipboard image.');
       }
-      routeImageDataUrl(dataUrl, role, explicitTargetUpdateId);
     },
     [routeImageDataUrl],
   );
 
-  // Native paste event listener: scoped to Capture workspace so pasting in the Prompt
-  // editor never creates unintended screenshot attachments.
+  // Leave ordinary text paste to the focused input. Image paste goes to Capture.
   useEffect(() => {
     const handlePaste = (event: ClipboardEvent) => {
-      if (activeViewRef.current !== 'capture') return;
-
+      if (!captureInputEnabledRef.current || event.defaultPrevented || !document.hasFocus()) return;
       const image = findImageInClipboard(event.clipboardData);
-      if (!image) {
-        // Ordinary text paste inside inputs/textareas proceeds untouched.
-        return;
-      }
+      if (!image) return;
 
       event.preventDefault();
-      readFileAsDataUrl(image).then((dataUrl) => {
-        routeImageDataUrl(dataUrl, 'evidence');
+      const targetId = activeTargetIdRef.current;
+      void readFileAsDataUrl(image).then((dataUrl) => {
+        if (captureInputEnabledRef.current) routeImageDataUrl(dataUrl, 'evidence', targetId);
+      }).catch(() => {
+        setToast('Could not read the pasted image.');
       });
     };
 
     document.addEventListener('paste', handlePaste);
     return () => document.removeEventListener('paste', handlePaste);
   }, [routeImageDataUrl]);
-
-  // Scoped keyboard shortcuts: Ctrl+Shift+V and Ctrl+Enter only trigger in Capture workspace.
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        if (previewItem) {
-          event.preventDefault();
-          setPreviewItem(null);
-          return;
-        }
-        if (pendingRegenerateTemplate !== null) {
-          event.preventDefault();
-          setPendingRegenerateTemplate(null);
-          return;
-        }
-        if (confirmingClear) {
-          event.preventDefault();
-          setConfirmingClear(false);
-          return;
-        }
-      }
-
-      if (activeViewRef.current !== 'capture') return;
-
-      const isMod = event.ctrlKey || event.metaKey;
-
-      // Ctrl+Shift+V -> Paste Reference Screenshot when an image is in the clipboard.
-      if (isMod && event.shiftKey && (event.key === 'V' || event.key === 'v')) {
-        window.quickUpdate.readClipboardImage().then((dataUrl) => {
-          if (dataUrl) {
-            routeImageDataUrl(dataUrl, 'reference');
-          } else {
-            setToast('No image in clipboard for Reference screenshot.');
-          }
-        });
-        event.preventDefault();
-        return;
-      }
-
-      // Ctrl+Enter -> Commit Quick Capture draft if valid.
-      if (isMod && !event.shiftKey && event.key === 'Enter') {
-        if (pendingUrlRef.current.trim().length > 0) {
-          const added = handleAddDraftReferenceUrl(
-            pendingUrlRef.current,
-            pendingLabelRef.current,
-          );
-          if (!added.ok) {
-            event.preventDefault();
-            return;
-          }
-          setPendingUrlValue('');
-          setPendingLabelValue('');
-        }
-
-        const current = draftRef.current;
-        const candidate = createUpdate({
-          note: current.note,
-          evidenceScreenshots: current.evidenceScreenshots,
-          referenceScreenshots: current.referenceScreenshots,
-          referenceUrls: current.referenceUrls,
-        });
-        if (isValidUpdate(candidate)) {
-          event.preventDefault();
-          handleCommitDraft();
-        }
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [
-    confirmingClear,
-    handleAddDraftReferenceUrl,
-    handleCommitDraft,
-    pendingRegenerateTemplate,
-    previewItem,
-    routeImageDataUrl,
-  ]);
 
   // --- Preview modal helpers ---
 
@@ -672,91 +589,56 @@ const App = () => {
       resolveManifestAttachments(
         session.updates,
         session.attachmentManifest ?? [],
+        buildPromptSnapshot(session.updates).manifest,
       ),
     [session.attachmentManifest, session.updates],
   );
 
-  /**
-   * Validates any pending reference URL input and commits any valid pending draft.
-   * Returns `{ ok: false }` if the user typed an invalid reference URL so generation
-   * halts and shows validation feedback instead of silently discarding their input.
-   */
-  const commitPendingDraftBeforeGeneration = useCallback((): {
-    ok: boolean;
-    updates: Update[];
-  } => {
-    let draftUrls = draftRef.current.referenceUrls;
-    const rawPendingUrl = pendingUrlRef.current.trim();
-
-    if (rawPendingUrl.length > 0) {
-      const validation = validateReferenceUrl(
-        rawPendingUrl,
-        pendingLabelRef.current,
-      );
-      if (!validation.ok || !validation.url) {
-        const err = validation.error ?? 'Fix or clear the reference URL before generating.';
-        setPendingUrlError(err);
-        setToast(err);
-        return { ok: false, updates: session.updates };
+  const commitCaptureDraft = useCallback((): { ok: true; update: Update | null } | { ok: false } => {
+    const current = draftRef.current;
+    let referenceUrls = current.referenceUrls;
+    if (pendingUrlRef.current.trim()) {
+      const prepared = prepareDraftReferenceLink(referenceUrls, pendingUrlRef.current, pendingLabelRef.current);
+      if (prepared.ok === false) {
+        setPendingUrlError(prepared.error);
+        quickCaptureRef.current?.focusReferenceUrl();
+        return { ok: false };
       }
+      referenceUrls = [...referenceUrls, prepared.link];
+    }
 
-      if (draftUrls.length >= MAX_REFERENCES_PER_UPDATE) {
-        const err = 'Maximum reference URLs reached for this update.';
-        setPendingUrlError(err);
-        setToast(err);
-        return { ok: false, updates: session.updates };
-      }
-
-      if (hasDuplicateReferenceUrl(draftUrls, validation.url)) {
-        const err = 'This reference URL has already been added.';
-        setPendingUrlError(err);
-        setToast(err);
-        return { ok: false, updates: session.updates };
-      }
-
-      const newLink: ReferenceLink = {
-        id: crypto.randomUUID(),
-        url: validation.url,
-        ...(validation.label !== undefined ? { label: validation.label } : {}),
-      };
-      draftUrls = [...draftUrls, newLink];
+    const update = addCapturedUpdate({ ...current, referenceUrls });
+    if (update) {
+      const emptyDraft = createEmptyDraft();
+      // Clear the source synchronously so another command cannot commit it again.
+      draftRef.current = emptyDraft;
+      pendingUrlRef.current = '';
+      pendingLabelRef.current = '';
+      activeTargetIdRef.current = null;
+      setDraft(emptyDraft);
       setPendingUrlValue('');
       setPendingLabelValue('');
       setPendingUrlError(null);
+      setActiveTargetId(null);
     }
+    return { ok: true, update };
+  }, [addCapturedUpdate]);
 
-    const currentDraft = draftRef.current;
-    const draftCandidate = createUpdate({
-      note: currentDraft.note,
-      evidenceScreenshots: currentDraft.evidenceScreenshots,
-      referenceScreenshots: currentDraft.referenceScreenshots,
-      referenceUrls: draftUrls,
-    });
-
-    if (isValidUpdate(draftCandidate)) {
-      const committed = addCapturedUpdate({
-        note: currentDraft.note,
-        evidenceScreenshots: currentDraft.evidenceScreenshots,
-        referenceScreenshots: currentDraft.referenceScreenshots,
-        referenceUrls: draftUrls,
-      });
-      if (committed) {
-        setDraft(createEmptyDraft());
-        setActiveTargetId(null);
-        return { ok: true, updates: [...session.updates, committed] };
-      }
+  const handleCommitDraft = useCallback(() => {
+    const result = commitCaptureDraft();
+    if (result.ok && result.update) {
+      quickCaptureRef.current?.focusNote();
+      setToast('Update added.');
     }
-
-    return { ok: true, updates: session.updates };
-  }, [addCapturedUpdate, session.updates]);
+  }, [commitCaptureDraft]);
 
   const executePromptGeneration = useCallback(
     (targetTemplate: PromptTemplate, updatesOverride?: Update[]) => {
       let updatesToCompile = updatesOverride;
       if (!updatesToCompile) {
-        const committedResult = commitPendingDraftBeforeGeneration();
-        if (!committedResult.ok) return;
-        updatesToCompile = committedResult.updates;
+        const result = commitCaptureDraft();
+        if (result.ok === false) return;
+        updatesToCompile = result.update ? [...session.updates, result.update] : session.updates;
       }
 
       const result = generateLocalPrompt(updatesToCompile, targetTemplate);
@@ -773,9 +655,8 @@ const App = () => {
       });
       setPromptManuallyEdited(false);
       setActiveView('prompt');
-      setToast(`Generated ${result.template.toUpperCase()} prompt locally.`);
     },
-    [commitPendingDraftBeforeGeneration, saveGeneratedPromptSnapshot],
+    [commitCaptureDraft, saveGeneratedPromptSnapshot, session.updates],
   );
 
   /**
@@ -786,10 +667,10 @@ const App = () => {
       savedCaptureScrollTopRef.current = captureListRef.current.scrollTop;
     }
 
-    const committedResult = commitPendingDraftBeforeGeneration();
-    if (!committedResult.ok) return;
+    const result = commitCaptureDraft();
+    if (result.ok === false) return;
 
-    const latestUpdates = committedResult.updates;
+    const latestUpdates = result.update ? [...session.updates, result.update] : session.updates;
     const staleNow = isPromptSnapshotStale(
       latestUpdates,
       session.promptSnapshotHash,
@@ -798,7 +679,10 @@ const App = () => {
 
     const action = resolvePromptWorkspaceEntryAction({
       existingPrompt: generatedPrompt,
-      isStale: staleNow,
+      isStale: staleNow || !matchesAttachmentManifest(
+        session.attachmentManifest ?? [],
+        buildPromptSnapshot(latestUpdates).manifest,
+      ),
       isManuallyEdited: promptManuallyEdited,
     });
 
@@ -815,12 +699,67 @@ const App = () => {
 
     executePromptGeneration(selectedTemplate, latestUpdates);
   }, [
-    commitPendingDraftBeforeGeneration,
+    commitCaptureDraft,
     executePromptGeneration,
     generatedPrompt,
     promptManuallyEdited,
     selectedTemplate,
+    session.attachmentManifest,
     session.promptSnapshotHash,
+    session.updates,
+  ]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || !document.hasFocus()) return;
+
+      if (isModalOpen) {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        if (event.repeat) return;
+        if (previewItem) setPreviewItem(null);
+        else if (pendingRegenerateTemplate !== null) setPendingRegenerateTemplate(null);
+        else setConfirmingClear(false);
+        return;
+      }
+
+      const shortcut = getWorkspaceShortcut(event, activeView);
+      if (!shortcut) return;
+      event.preventDefault();
+      if (event.repeat) return;
+
+      switch (shortcut) {
+        case 'add-update':
+          if (isDraftValid || hasPendingUrlInput) handleCommitDraft();
+          break;
+        case 'open-reference-url':
+          quickCaptureRef.current?.focusReferenceUrl();
+          break;
+        case 'generate-prompt':
+          if (canGeneratePrompt) handlePrimaryGenerateCta();
+          break;
+        case 'copy-prompt':
+          copyPromptButtonRef.current?.click();
+          break;
+        case 'paste-reference':
+          void handlePasteFromClipboardIpc('reference');
+          break;
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    activeView,
+    canGeneratePrompt,
+    handleCommitDraft,
+    handlePasteFromClipboardIpc,
+    handlePrimaryGenerateCta,
+    hasPendingUrlInput,
+    isDraftValid,
+    isModalOpen,
+    pendingRegenerateTemplate,
+    previewItem,
   ]);
 
   const handleRequestRegenerateInPromptView = useCallback(
@@ -868,68 +807,6 @@ const App = () => {
     [setGeneratedPrompt],
   );
 
-  const handleCopyPrompt = useCallback(async () => {
-    if (!generatedPrompt.trim()) {
-      setToast('Nothing to copy yet.');
-      return;
-    }
-    if (isPromptStale || !manifestResolution.ok) {
-      setToast('Prompt is outdated — click Regenerate Prompt first.');
-      return;
-    }
-    const copied = await window.quickUpdate.writeClipboardText(generatedPrompt);
-    setToast(copied ? 'Complete prompt copied.' : 'Could not copy prompt.');
-  }, [generatedPrompt, isPromptStale, manifestResolution.ok]);
-
-  const handleCopyIndividualScreenshot = useCallback(
-    async (item: ResolvedManifestAttachment) => {
-      if (isPromptStale || !manifestResolution.ok) {
-        setToast('Prompt is outdated — click Regenerate Prompt first.');
-        return;
-      }
-
-      const copied = await window.quickUpdate.writeClipboardImage(item.dataUrl);
-      if (!copied) {
-        setToast('Unable to copy screenshot.');
-        return;
-      }
-
-      const rolePrefix = item.role === 'reference' ? 'Reference' : 'Evidence';
-      setToast(`${rolePrefix} ${item.label} copied.`);
-    },
-    [isPromptStale, manifestResolution.ok],
-  );
-
-  const handleCopyContactSheetDataUrl = useCallback(
-    async (
-      role: ScreenshotRole,
-      dataUrl: string,
-      screenshotCount: number,
-      batchIndex: number,
-      totalBatches: number,
-    ) => {
-      if (isPromptStale || !manifestResolution.ok) {
-        setToast('Prompt is outdated — click Regenerate Prompt first.');
-        return;
-      }
-
-      const copied = await window.quickUpdate.writeClipboardImage(dataUrl);
-      if (!copied) {
-        setToast('Unable to copy screenshot.');
-        return;
-      }
-
-      const rolePrefix = role === 'reference' ? 'Reference' : 'Evidence';
-      const plural = screenshotCount === 1 ? 'screenshot' : 'screenshots';
-      const batchPart =
-        totalBatches > 1 ? ` (batch ${batchIndex}/${totalBatches})` : '';
-      setToast(
-        `${rolePrefix} sheet copied${batchPart} — ${screenshotCount} ${plural}.`,
-      );
-    },
-    [isPromptStale, manifestResolution.ok],
-  );
-
   const openManifestScreenshotPreview = useCallback(
     (item: ResolvedManifestAttachment) => {
       setPreviewItem({
@@ -942,15 +819,6 @@ const App = () => {
     },
     [],
   );
-
-  const handleCopyLegacySummary = useCallback(async () => {
-    if (!session.summary.trim()) {
-      setToast('No legacy summary to copy.');
-      return;
-    }
-    const copied = await window.quickUpdate.writeClipboardText(session.summary);
-    setToast(copied ? 'Legacy summary copied.' : 'Could not copy legacy summary.');
-  }, [session.summary]);
 
   const handleBackToUpdates = useCallback(() => {
     setActiveView('capture');
@@ -983,19 +851,8 @@ const App = () => {
     if (saveStatus === 'saving') {
       return 'Saving locally…';
     }
-    if (session.updates.length === 0) {
-      return 'Local-only storage · No updates captured yet';
-    }
-    const prefix = saveStatus === 'saved' ? 'Saved locally' : 'Local session';
-    return `${prefix} · ${validCommittedUpdates.length} update${validCommittedUpdates.length === 1 ? '' : 's'} (${evidenceCount} Evid, ${referenceCount} Ref)`;
-  }, [
-    evidenceCount,
-    referenceCount,
-    saveError,
-    saveStatus,
-    session.updates.length,
-    validCommittedUpdates.length,
-  ]);
+    return saveStatus === 'saved' ? 'Saved locally' : 'Local session';
+  }, [saveError, saveStatus]);
 
   return (
     <div className="app-shell" data-theme={currentTheme}>
@@ -1011,6 +868,7 @@ const App = () => {
       {activeView === 'capture' ? (
         <div className="capture-workspace" aria-label="Capture Workspace">
           <QuickCapture
+            ref={quickCaptureRef}
             draft={draft}
             committedEvidenceCount={committedShotCounts.evidenceCount}
             committedReferenceCount={committedShotCounts.referenceCount}
@@ -1036,10 +894,15 @@ const App = () => {
           <main
             ref={captureListRef}
             className="workspace capture-workspace__list"
+            aria-labelledby="captured-updates-heading"
             onScroll={(event) => {
               savedCaptureScrollTopRef.current = event.currentTarget.scrollTop;
             }}
           >
+            <div className="capture-workspace__list-heading">
+              <h2 id="captured-updates-heading">Updates</h2>
+              <span aria-label={`${session.updates.length} captured updates`}>{session.updates.length}</span>
+            </div>
             {session.updates.length === 0 ? (
               <EmptyState />
             ) : (
@@ -1112,18 +975,20 @@ const App = () => {
               className="button button--primary capture-footer__cta"
               onClick={handlePrimaryGenerateCta}
               disabled={!canGeneratePrompt}
+              aria-keyshortcuts="Control+G"
               title={
                 canGeneratePrompt
-                  ? 'Compile captured updates locally and open the AI Prompt workspace'
-                  : 'Capture a note, screenshot or reference URL first'
+                  ? 'Generate AI Prompt and open the Prompt Workspace (Ctrl+G)'
+                  : 'Capture a note, screenshot or reference URL first (Ctrl+G)'
               }
             >
-              Generate AI Prompt →
+              Generate Prompt <Icon name="arrowRight" />
             </button>
           </footer>
         </div>
       ) : (
         <SummaryPanel
+          copyPromptButtonRef={copyPromptButtonRef}
           prompt={generatedPrompt}
           legacySummary={session.summary}
           selectedTemplate={selectedTemplate}
@@ -1133,20 +998,16 @@ const App = () => {
             manifestResolution.ok ? null : (manifestResolution.error ?? null)
           }
           updateCount={validCommittedUpdates.length}
-          evidenceCount={evidenceCount}
-          referenceCount={referenceCount}
+          screenshotCount={evidenceCount + referenceCount}
+          saveWarning={saveStatus === 'error' ? saveStatusText : null}
           referenceUrlCount={referenceUrlCount}
           resolvedEvidence={manifestResolution.evidence}
           resolvedReference={manifestResolution.reference}
           onTemplateChange={handleTemplateChange}
           onChange={handlePromptTextChange}
           onGenerate={() => handleRequestRegenerateInPromptView()}
-          onCopy={handleCopyPrompt}
-          onCopyIndividualScreenshot={handleCopyIndividualScreenshot}
-          onCopyContactSheetDataUrl={handleCopyContactSheetDataUrl}
-          onContactSheetError={(msg) => setToast(msg)}
+          onNotify={setToast}
           onPreviewScreenshot={openManifestScreenshotPreview}
-          onCopyLegacySummary={handleCopyLegacySummary}
           onBackToUpdates={handleBackToUpdates}
         />
       )}

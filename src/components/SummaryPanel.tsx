@@ -1,7 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { Ref } from 'react';
 import type { PromptTemplate, ScreenshotRole } from '../types/session';
+import Icon from './Icon';
 import { PROMPT_TEMPLATES } from '../utils/prompt-generator';
 import {
+  isPromptExportLocked,
   planContactSheetBatchesInBrowser,
   renderContactSheetBatchToDataUrl,
 } from '../utils/screenshot-export';
@@ -11,6 +14,7 @@ import type {
 } from '../utils/screenshot-export';
 
 interface SummaryPanelProps {
+  copyPromptButtonRef: Ref<HTMLButtonElement>;
   prompt: string;
   legacySummary: string;
   selectedTemplate: PromptTemplate;
@@ -18,30 +22,21 @@ interface SummaryPanelProps {
   isStale: boolean;
   manifestMismatchError: string | null;
   updateCount: number;
-  evidenceCount: number;
-  referenceCount: number;
+  screenshotCount: number;
+  saveWarning: string | null;
   referenceUrlCount: number;
   resolvedEvidence: readonly ResolvedManifestAttachment[];
   resolvedReference: readonly ResolvedManifestAttachment[];
   onTemplateChange: (template: PromptTemplate) => void;
   onChange: (value: string) => void;
   onGenerate: () => void;
-  onCopy: () => void;
-  onCopyIndividualScreenshot: (item: ResolvedManifestAttachment) => void;
-  onCopyContactSheetDataUrl: (
-    role: ScreenshotRole,
-    dataUrl: string,
-    screenshotCount: number,
-    batchIndex: number,
-    totalBatches: number,
-  ) => void;
-  onContactSheetError: (message: string) => void;
+  onNotify: (message: string) => void;
   onPreviewScreenshot: (item: ResolvedManifestAttachment) => void;
-  onCopyLegacySummary: () => void;
   onBackToUpdates: () => void;
 }
 
 const SummaryPanel = ({
+  copyPromptButtonRef,
   prompt,
   legacySummary,
   selectedTemplate,
@@ -49,276 +44,205 @@ const SummaryPanel = ({
   isStale,
   manifestMismatchError,
   updateCount,
-  evidenceCount,
-  referenceCount,
+  screenshotCount,
+  saveWarning,
   referenceUrlCount,
   resolvedEvidence,
   resolvedReference,
   onTemplateChange,
   onChange,
   onGenerate,
-  onCopy,
-  onCopyIndividualScreenshot,
-  onCopyContactSheetDataUrl,
-  onContactSheetError,
+  onNotify,
   onPreviewScreenshot,
-  onCopyLegacySummary,
   onBackToUpdates,
 }: SummaryPanelProps) => {
   const hasPrompt = prompt.trim().length > 0;
   const hasLegacySummary = legacySummary.trim().length > 0;
-  const isExportLocked = !hasPrompt || isStale || Boolean(manifestMismatchError);
+  const isExportLocked = isPromptExportLocked(prompt, isStale, manifestMismatchError);
 
-  const [evidenceLayouts, setEvidenceLayouts] = useState<ContactSheetBatchLayout[]>([]);
-  const [referenceLayouts, setReferenceLayouts] = useState<ContactSheetBatchLayout[]>([]);
-  const [copyingRole, setCopyingRole] = useState<string | null>(null);
+  const attachments = useMemo(
+    () => [...resolvedEvidence, ...resolvedReference].sort((a, b) => a.updateNumber - b.updateNumber),
+    [resolvedEvidence, resolvedReference],
+  );
+  const exportState = useRef({ isExportLocked, attachments });
+  exportState.current = { isExportLocked, attachments };
 
-  // Measure resolved attachments in the background so we know exact batch counts
-  // when a group spans multiple contact-sheet batches.
-  useEffect(() => {
-    let cancelled = false;
-
-    if (isExportLocked || resolvedEvidence.length === 0) {
-      setEvidenceLayouts([]);
-    } else {
-      planContactSheetBatchesInBrowser('evidence', resolvedEvidence)
-        .then(({ layouts }) => {
-          if (!cancelled) setEvidenceLayouts(layouts);
-        })
-        .catch(() => {
-          if (!cancelled) setEvidenceLayouts([]);
-        });
-    }
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isExportLocked, resolvedEvidence]);
+  const clipboardLock = useRef(false);
+  const screenshotCopyButton = useRef<HTMLButtonElement>(null);
+  const firstBatchButton = useRef<HTMLButtonElement>(null);
+  const [isCopying, setIsCopying] = useState(false);
+  const [batchMenu, setBatchMenu] = useState<{
+    items: readonly ResolvedManifestAttachment[];
+    layouts: ContactSheetBatchLayout[];
+  } | null>(null);
+  const visibleBatchMenu = !isExportLocked && batchMenu &&
+    batchMenu.items === attachments ? batchMenu : null;
+  const copyDisabled = isExportLocked || isCopying;
 
   useEffect(() => {
-    let cancelled = false;
+    if (visibleBatchMenu) firstBatchButton.current?.focus();
+  }, [visibleBatchMenu]);
 
-    if (isExportLocked || resolvedReference.length === 0) {
-      setReferenceLayouts([]);
-    } else {
-      planContactSheetBatchesInBrowser('reference', resolvedReference)
-        .then(({ layouts }) => {
-          if (!cancelled) setReferenceLayouts(layouts);
-        })
-        .catch(() => {
-          if (!cancelled) setReferenceLayouts([]);
-        });
-    }
+  const closeBatchMenu = () => {
+    setBatchMenu(null);
+    screenshotCopyButton.current?.focus();
+  };
 
-    return () => {
-      cancelled = true;
-    };
-  }, [isExportLocked, resolvedReference]);
-
-  const handleCopyGroupBatch = async (
-    role: ScreenshotRole,
-    attachments: readonly ResolvedManifestAttachment[],
-    targetBatchIndex = 1,
-  ) => {
-    if (isExportLocked || attachments.length === 0 || copyingRole !== null) return;
-
-    const busyKey = `${role}-${targetBatchIndex}`;
-    setCopyingRole(busyKey);
-    try {
-      const { layouts, imagesById } = await planContactSheetBatchesInBrowser(
-        role,
-        attachments,
-      );
-      const batchLayout = layouts.find(
-        (layout) => layout.batchIndex === targetBatchIndex,
-      );
-      if (!batchLayout) {
-        onContactSheetError('Unable to copy screenshot.');
-        return;
-      }
-
-      const sheetDataUrl = renderContactSheetBatchToDataUrl(
-        batchLayout,
-        imagesById,
-      );
-      onCopyContactSheetDataUrl(
-        role,
-        sheetDataUrl,
-        batchLayout.items.length,
-        batchLayout.batchIndex,
-        batchLayout.totalBatches,
-      );
-    } catch {
-      onContactSheetError('Unable to copy screenshot.');
-    } finally {
-      setCopyingRole(null);
+  const ensureCurrentExport = () => {
+    if (exportState.current.isExportLocked || exportState.current.attachments !== attachments) {
+      throw new Error('The prompt or attachments changed. Regenerate the prompt before copying.');
     }
   };
 
-  const statusText = !canGenerate
-    ? 'Empty session — return to Capture workspace to add an update'
-    : !hasPrompt
-      ? 'Ready to generate locally (no AI API required)'
-      : manifestMismatchError
-        ? manifestMismatchError
-        : isStale
-          ? 'Outdated — captured updates changed since generation. Regenerate to sync prompt & attachments.'
-          : 'Up to date · Generated locally (100% offline, no AI API)';
+  const runCopy = async (operation: () => Promise<void>) => {
+    if (clipboardLock.current) return;
+    clipboardLock.current = true;
+    setIsCopying(true);
+    try {
+      await operation();
+    } catch (error) {
+      onNotify(error instanceof Error ? error.message : 'Clipboard operation failed.');
+    } finally {
+      clipboardLock.current = false;
+      setIsCopying(false);
+    }
+  };
 
-  const generateButtonLabel = hasPrompt ? 'Regenerate Prompt' : 'Generate Prompt';
+  const writeImage = async (dataUrl: string) => {
+    ensureCurrentExport();
+    const result = await window.quickUpdate.writeClipboardImage(dataUrl).catch(() => {
+      throw new Error('Could not reach the Electron clipboard.');
+    });
+    if (result.ok === false) throw new Error(`Clipboard copy failed. ${result.error}`);
+  };
 
-  const renderAttachmentGroup = (
-    role: ScreenshotRole,
+  const copySheet = async (
+    layout: ContactSheetBatchLayout,
     items: readonly ResolvedManifestAttachment[],
-    layouts: readonly ContactSheetBatchLayout[],
   ) => {
-    const isReference = role === 'reference';
-    const groupTitle = isReference
-      ? `Reference Screenshots (${items.length})`
-      : `Evidence Screenshots (${items.length})`;
-    const groupCopyLabel = isReference
-      ? 'Copy All References'
-      : 'Copy All Evidence';
-    const totalBatches = layouts.length;
+    let dataUrl: string;
+    try {
+      dataUrl = await renderContactSheetBatchToDataUrl(layout, items);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'Unknown canvas error.';
+      throw new Error(`Contact sheet rendering failed. ${reason}`);
+    }
+    await writeImage(dataUrl);
+    const batch = layout.totalBatches > 1 ? `Batch ${layout.batchIndex}/${layout.totalBatches}` : 'Contact sheet';
+    onNotify(`${batch} copied (${layout.items.length} ${layout.items.length === 1 ? 'screenshot' : 'screenshots'}).`);
+  };
+
+  const copyAllScreenshots = () => {
+    if (copyDisabled || attachments.length === 0) return;
+    if (visibleBatchMenu) {
+      closeBatchMenu();
+      return;
+    }
+
+    setBatchMenu(null);
+    void runCopy(async () => {
+      const layouts = await planContactSheetBatchesInBrowser('all', attachments).catch((error: unknown) => {
+        const reason = error instanceof Error ? error.message : 'Unknown image error.';
+        throw new Error(`Could not prepare contact sheets. ${reason}`);
+      });
+      ensureCurrentExport();
+      if (layouts.length === 1) {
+        await copySheet(layouts[0], attachments);
+      } else {
+        setBatchMenu({ items: attachments, layouts });
+      }
+    });
+  };
+
+  const copyText = (value: string, legacy = false) => {
+    if (!value.trim() || (!legacy && copyDisabled)) return;
+    void runCopy(async () => {
+      if (!legacy) ensureCurrentExport();
+      const subject = legacy ? 'Legacy summary' : 'Complete prompt';
+      const copied = await window.quickUpdate.writeClipboardText(value).catch(() => false);
+      if (!copied) throw new Error(`Could not copy ${subject.toLowerCase()} to the clipboard.`);
+      onNotify(`${subject} copied.`);
+    });
+  };
+
+  const promptWarning = hasPrompt
+    ? manifestMismatchError ?? (isStale ? 'Captured updates changed. Regenerate the prompt before copying.' : null)
+    : null;
+  const generateButtonLabel = hasPrompt ? 'Regenerate Prompt' : 'Generate Prompt';
+  const counts = [
+    `${updateCount} ${updateCount === 1 ? 'update' : 'updates'}`,
+    `${screenshotCount} ${screenshotCount === 1 ? 'screenshot' : 'screenshots'}`,
+    `${referenceUrlCount} ${referenceUrlCount === 1 ? 'URL' : 'URLs'}`,
+  ].join(' · ');
+
+  const renderAttachmentGroup = (role: ScreenshotRole, items: readonly ResolvedManifestAttachment[]) => {
+    if (items.length === 0) return null;
+    const heading = role === 'reference' ? 'References' : 'Evidence';
 
     return (
-      <div
-        className={`attachment-group attachment-group--${role}`}
-        aria-label={groupTitle}
-      >
-        <div className="attachment-group__header">
-          <div className="attachment-group__title-wrap">
-            <span
-              className={`attachment-group__title attachment-group__title--${role}`}
-            >
-              {groupTitle}
-            </span>
-            {totalBatches > 1 && (
-              <span className="attachment-group__batch-count">
-                {totalBatches} batches
-              </span>
-            )}
-          </div>
-
-          {items.length > 0 && totalBatches <= 1 && (
-            <button
-              type="button"
-              className="button button--compact"
-              disabled={isExportLocked || copyingRole !== null}
-              onClick={() => void handleCopyGroupBatch(role, items, 1)}
-              title={
-                isExportLocked
-                  ? 'Regenerate the prompt first so attachment labels match'
-                  : `Copy labeled ${isReference ? 'Reference' : 'Evidence'} contact sheet to clipboard`
-              }
-            >
-              {copyingRole === `${role}-1` ? 'Copying…' : groupCopyLabel}
-            </button>
-          )}
+      <section className="attachment-group" aria-label={heading}>
+        <h3 className="attachment-group__title">
+          <span className={`role-dot role-dot--${role}`} aria-hidden="true" />
+          {heading}
+        </h3>
+        <div className="attachment-group__grid">
+          {items.map((item) => {
+            const updateNumber = String(item.updateNumber).padStart(2, '0');
+            return (
+              <button
+                key={item.attachmentId}
+                type="button"
+                className="export-card"
+                onClick={() => onPreviewScreenshot(item)}
+                title={`Preview ${item.label} · Update ${updateNumber}`}
+                aria-label={`Preview ${item.label} from Update ${updateNumber}`}
+              >
+                <span className="export-card__thumb">
+                  <img className="export-card__img" src={item.dataUrl} loading="lazy" alt="" />
+                </span>
+                <span className="export-card__meta">
+                  <span className={`text-${role}`}>{item.label}</span>
+                  <span className="export-card__update">U{updateNumber}</span>
+                </span>
+              </button>
+            );
+          })}
         </div>
-
-        {items.length > 0 && totalBatches > 1 && (
-          <div className="attachment-group__batches" role="group" aria-label={`${groupTitle} batch actions`}>
-            {layouts.map((batch) => {
-              const firstLabel = batch.items[0]?.label ?? '';
-              const lastLabel = batch.items[batch.items.length - 1]?.label ?? '';
-              const range =
-                batch.items.length === 1 ? firstLabel : `${firstLabel}–${lastLabel}`;
-              const key = `${role}-${batch.batchIndex}`;
-              return (
-                <button
-                  key={batch.batchIndex}
-                  type="button"
-                  className="button button--compact"
-                  disabled={isExportLocked || copyingRole !== null}
-                  onClick={() =>
-                    void handleCopyGroupBatch(role, items, batch.batchIndex)
-                  }
-                  title={`Copy ${isReference ? 'Reference' : 'Evidence'} Sheet Batch ${batch.batchIndex} of ${totalBatches} (${range})`}
-                >
-                  {copyingRole === key
-                    ? 'Copying…'
-                    : `Copy Batch ${batch.batchIndex}/${totalBatches} (${range})`}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {items.length === 0 ? (
-          <p className="attachment-group__empty">
-            No {isReference ? 'reference' : 'evidence'} screenshots in this session.
-          </p>
-        ) : (
-          <div className="attachment-group__grid">
-            {items.map((item) => {
-              const updateLabel = `U${String(item.updateNumber).padStart(2, '0')}`;
-              return (
-                <div
-                  key={item.attachmentId}
-                  className={`export-card export-card--${role}`}
-                >
-                  <button
-                    type="button"
-                    className="export-card__thumb"
-                    onClick={() => onPreviewScreenshot(item)}
-                    title={`Click to enlarge ${item.label} (Update ${String(item.updateNumber).padStart(2, '0')})`}
-                  >
-                    <img
-                      className="export-card__img"
-                      src={item.dataUrl}
-                      alt={`${item.label} (${updateLabel})`}
-                    />
-                  </button>
-                  <div className="export-card__meta">
-                    <span className={`role-badge role-badge--${role}`}>
-                      {item.label}
-                    </span>
-                    <span
-                      className="export-card__update"
-                      title={`Update ${String(item.updateNumber).padStart(2, '0')}`}
-                    >
-                      {updateLabel}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="mini-action export-card__copy"
-                    disabled={isExportLocked}
-                    onClick={() => onCopyIndividualScreenshot(item)}
-                    title={
-                      isExportLocked
-                        ? 'Regenerate prompt first to enable copying'
-                        : `Copy original ${item.label} screenshot to clipboard`
-                    }
-                    aria-label={`Copy Image ${item.label}`}
-                  >
-                    Copy Image
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      </section>
     );
   };
 
   return (
-    <div className="prompt-workspace" aria-label="Generated AI Prompt Workspace">
-      <header className="prompt-workspace__topbar">
+    <div className="prompt-workspace" aria-labelledby="prompt-heading">
+      <header className="prompt-workspace__header">
         <button
           type="button"
-          className="button button--compact"
+          className="button button--compact button--quiet prompt-workspace__back"
+          disabled={isCopying}
           onClick={onBackToUpdates}
-          title="Return to captured updates"
+          title="Back to Updates"
         >
-          ← Back to Updates
+          <Icon name="arrowLeft" /> Back to Updates
         </button>
-        <h2 className="prompt-workspace__heading">Generated AI Prompt</h2>
+        <div className="prompt-workspace__intro">
+          <div>
+            <h1 id="prompt-heading">Your prompt</h1>
+            <p className="summary__counts">{counts}</p>
+          </div>
+          <button
+            type="button"
+            className="icon-button prompt-workspace__regenerate"
+            onClick={onGenerate}
+            disabled={!canGenerate || isCopying}
+            title={generateButtonLabel}
+            aria-label={generateButtonLabel}
+          >
+            <Icon name="refresh" />
+          </button>
+        </div>
       </header>
 
-      <div className="prompt-workspace__body">
+      <main className="prompt-workspace__body">
         <div
           className="template-selector"
           role="group"
@@ -331,6 +255,7 @@ const SummaryPanel = ({
                 key={tpl.id}
                 type="button"
                 className={`template-tab${active ? ' is-active' : ''}`}
+                disabled={isCopying}
                 onClick={() => onTemplateChange(tpl.id)}
                 aria-pressed={active}
                 title={tpl.description}
@@ -341,48 +266,32 @@ const SummaryPanel = ({
           })}
         </div>
 
-        <div className="summary__counts" aria-label="Captured update and attachment counts">
-          <span className="count-pill">Updates: {updateCount}</span>
-          <span className="count-pill count-pill--evidence">
-            Evidence: {evidenceCount}
-          </span>
-          <span className="count-pill count-pill--reference">
-            Reference: {referenceCount}
-          </span>
-          <span className="count-pill">URLs: {referenceUrlCount}</span>
-        </div>
-
-        <div
-          className={`prompt-status${(isStale || Boolean(manifestMismatchError)) && hasPrompt ? ' prompt-status--stale' : ''}`}
-          role="status"
-        >
-          {statusText}
-        </div>
+        {promptWarning && <p className="workspace-warning prompt-status--stale" role="status">{promptWarning}</p>}
+        {saveWarning && <p className="workspace-warning workspace-warning--error" role="status">{saveWarning}</p>}
 
         <textarea
           className="summary__input prompt-workspace__textarea"
           value={prompt}
+          readOnly={isCopying}
           onChange={(event) => onChange(event.target.value)}
           placeholder={
             canGenerate
-              ? 'Click "Generate Prompt" to compile your captured updates into a structured prompt, or write/edit directly here.'
+              ? 'Generate or edit a prompt here. Ctrl+Shift+C copies the complete prompt.'
               : 'Return to Capture workspace to add a note, screenshot or reference URL first.'
           }
           rows={9}
           aria-label="Editable AI prompt preview"
         />
 
-        <section
-          className="attachments-panel"
-          aria-label="Screenshot attachments and clipboard actions"
-        >
-          <p className="attachments-panel__hint">
-            The clipboard holds one item at a time — paste the current item into your AI assistant before copying the next.
-          </p>
-
-          {renderAttachmentGroup('evidence', resolvedEvidence, evidenceLayouts)}
-          {renderAttachmentGroup('reference', resolvedReference, referenceLayouts)}
-        </section>
+        {attachments.length > 0 && (
+          <section
+            className={`attachments-panel${resolvedEvidence.length > 0 && resolvedReference.length > 0 ? ' attachments-panel--mixed' : ''}`}
+            aria-label="Screenshot attachments"
+          >
+            {renderAttachmentGroup('evidence', resolvedEvidence)}
+            {renderAttachmentGroup('reference', resolvedReference)}
+          </section>
+        )}
 
         {hasLegacySummary && (
           <div className="legacy-summary-box">
@@ -393,7 +302,8 @@ const SummaryPanel = ({
               <button
                 type="button"
                 className="mini-action"
-                onClick={onCopyLegacySummary}
+                disabled={isCopying}
+                onClick={() => copyText(legacySummary, true)}
                 title="Copy preserved legacy summary"
               >
                 Copy Legacy Summary
@@ -402,39 +312,59 @@ const SummaryPanel = ({
             <pre className="legacy-summary-box__content">{legacySummary}</pre>
           </div>
         )}
-      </div>
+      </main>
 
-      <footer className="workspace-footer">
-        <div className="prompt-workspace__actions">
-          <button
-            type="button"
-            className="button"
-            onClick={onGenerate}
-            disabled={!canGenerate}
-            title={
-              canGenerate
-                ? 'Recompile captured updates locally into the selected prompt template'
-                : 'Add a valid update first'
-            }
-          >
-            {generateButtonLabel}
-          </button>
-          <button
-            type="button"
-            className="button button--primary"
-            onClick={onCopy}
-            disabled={isExportLocked}
-            title={
-              !hasPrompt
-                ? 'Generate or enter a prompt first'
-                : isStale || manifestMismatchError
-                  ? 'Prompt is outdated after session changes — click Regenerate Prompt before copying'
-                  : 'Copy the complete prompt to the clipboard'
-            }
-          >
-            Copy Complete Prompt
-          </button>
+      {visibleBatchMenu && (
+        <div className="prompt-workspace__batch-anchor">
+          <section className="prompt-workspace__batches" id="screenshot-copy-batches" aria-label="Screenshot batches">
+            <div className="prompt-workspace__batch-heading">
+              <strong>Screenshot batches ({visibleBatchMenu.layouts.length})</strong>
+              <button type="button" className="icon-button" onClick={closeBatchMenu} aria-label="Close batches" title="Close batches">
+                <Icon name="close" />
+              </button>
+            </div>
+            <p className="prompt-workspace__batch-hint" role="status">Paste each batch before copying the next.</p>
+            <div className="attachment-group__batches">
+              {visibleBatchMenu.layouts.map((layout, index) => (
+                <button
+                  key={layout.batchIndex}
+                  ref={index === 0 ? firstBatchButton : undefined}
+                  type="button"
+                  className="button button--compact"
+                  disabled={copyDisabled}
+                  onClick={() => void runCopy(() => copySheet(layout, visibleBatchMenu.items))}
+                >
+                  Copy Batch {layout.batchIndex}/{layout.totalBatches} ({layout.items.map(({ label }) => label).join(', ')})
+                </button>
+              ))}
+            </div>
+          </section>
         </div>
+      )}
+
+      <footer className="workspace-footer prompt-workspace__footer" aria-busy={isCopying}>
+        <button
+          ref={copyPromptButtonRef}
+          type="button"
+          className="button button--primary"
+          onClick={() => copyText(prompt)}
+          disabled={copyDisabled}
+          title="Copy Complete Prompt (Ctrl+Shift+C)"
+          aria-keyshortcuts="Control+Shift+C"
+        >
+          <Icon name="copy" /> Copy Complete Prompt
+        </button>
+        <button
+          ref={screenshotCopyButton}
+          type="button"
+          className="button"
+          disabled={copyDisabled || attachments.length === 0}
+          aria-expanded={Boolean(visibleBatchMenu)}
+          aria-controls={visibleBatchMenu ? 'screenshot-copy-batches' : undefined}
+          onClick={copyAllScreenshots}
+        >
+          <Icon name="images" /> Copy All Screenshots ({attachments.length})
+        </button>
       </footer>
     </div>
   );

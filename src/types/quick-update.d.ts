@@ -5,6 +5,8 @@ import type {
   SessionState,
 } from './session';
 
+export type ClipboardImageWriteResult = { ok: true } | { ok: false; error: string };
+
 export interface QuickUpdateAPI {
   minimize: () => void;
   close: () => void;
@@ -12,7 +14,7 @@ export interface QuickUpdateAPI {
   toggleAlwaysOnTop: () => Promise<boolean>;
   getAlwaysOnTop: () => Promise<boolean>;
   readClipboardImage: () => Promise<string | null>;
-  writeClipboardImage: (dataUrl: string) => Promise<boolean>;
+  writeClipboardImage: (dataUrl: string) => Promise<ClipboardImageWriteResult>;
   writeClipboardText: (text: string) => Promise<boolean>;
   loadSession: () => Promise<SessionState>;
   saveSession: (payload: SessionPayload) => Promise<SaveResult>;
