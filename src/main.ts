@@ -32,6 +32,16 @@ if (started) {
   app.quit();
 }
 
+// Keep the existing profile when the public product name changes.
+const userDataOverride = app.commandLine.getSwitchValue('user-data-dir');
+app.setPath('userData', userDataOverride
+  ? path.resolve(userDataOverride)
+  : path.join(app.getPath('appData'), 'quick-update-desktop'));
+
+if (process.platform === 'win32' && app.isPackaged) {
+  app.setAppUserModelId('com.squirrel.quick_update_desktop.quick-update-desktop');
+}
+
 // Only one Quick Update may run at a time: a second instance would share the
 // same session storage as the first and could overwrite the live meeting.
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
@@ -63,6 +73,9 @@ const createWindow = () => {
     maximizable: false,
     fullscreenable: false,
     backgroundColor: '#1b1c1f',
+    ...(process.platform === 'win32' && app.isPackaged
+      ? { icon: path.join(process.resourcesPath, 'icon.ico') }
+      : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

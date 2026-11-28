@@ -578,8 +578,21 @@ textarea::placeholder, input::placeholder { color: var(--text-muted); opacity: 1
 .export-card__meta { min-height: 23px; font: 11px var(--font-mono); }
 .export-card__update { color: var(--text-muted); }
 
-.prompt-workspace__footer { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
-.prompt-workspace__footer .button { padding-inline: 6px; min-width: 0; }
+.prompt-workspace__footer {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin: 0 var(--space-2) var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.prompt-workspace__footer .button {
+  min-width: 0;
+  min-height: 38px;
+  padding: 6px;
+  border-radius: var(--radius);
+}
 .prompt-workspace__batch-anchor { position: relative; flex: none; z-index: 2; }
 .prompt-workspace__batches {
   position: absolute;
@@ -657,10 +670,16 @@ textarea::placeholder, input::placeholder { color: var(--text-muted); opacity: 1
 
 @media (max-width: 375px) {
   .quick-capture,
-  .workspace-footer,
+  .workspace-footer:not(.prompt-workspace__footer),
   .capture-workspace__list,
   .prompt-workspace__header,
   .prompt-workspace__body { padding-inline: var(--space-3); }
+  .prompt-workspace__footer .button {
+    gap: var(--space-1);
+    padding-inline: var(--space-1);
+    font-size: 11.5px;
+  }
+  .prompt-workspace__footer .button svg { width: 14px; height: 14px; }
   .attachment-group__grid { gap: 5px; }
 }
 

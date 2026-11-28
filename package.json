@@ -1,8 +1,8 @@
 {
   "name": "quick-update-desktop",
-  "productName": "quick-update-desktop",
+  "productName": "Quick Update",
   "version": "1.0.0",
-  "description": "A small floating desktop utility for capturing notes and screenshots during meetings.",
+  "description": "A lightweight desktop utility that transforms meeting notes, screenshots and references into structured prompts for your preferred AI assistant.",
   "main": ".vite/build/main.js",
   "private": true,
   "scripts": {
@@ -16,8 +16,7 @@
   },
   "keywords": [],
   "author": {
-    "name": "Sithika Weerasinghe",
-    "email": "sithikaweerasinghe2005@gmail.com"
+    "name": "Sithika Weerasinghe"
   },
   "license": "MIT",
   "devDependencies": {
@@ -36,7 +35,7 @@
     "@typescript-eslint/eslint-plugin": "^5.62.0",
     "@typescript-eslint/parser": "^5.62.0",
     "@vitejs/plugin-react": "^4.3.1",
-    "electron": "43.2.0",
+    "electron": "43.8.13",
     "eslint": "^8.57.1",
     "eslint-plugin-import": "^2.32.0",
     "typescript": "~5.1.6",
