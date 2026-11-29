@@ -1,8 +1,8 @@
 {
   "name": "quick-update-desktop",
-  "productName": "quick-update-desktop",
+  "productName": "Quick Update",
   "version": "1.0.0",
-  "description": "My Electron application description",
+  "description": "A lightweight desktop utility that transforms meeting notes, screenshots and references into structured prompts for your preferred AI assistant.",
   "main": ".vite/build/main.js",
   "private": true,
   "scripts": {
@@ -10,12 +10,13 @@
     "package": "electron-forge package",
     "make": "electron-forge make",
     "publish": "electron-forge publish",
-    "lint": "eslint --ext .ts,.tsx ."
+    "lint": "eslint --ext .ts,.tsx .",
+    "typecheck": "tsc --noEmit",
+    "test": "tsc --project tsconfig.json --outDir .test-dist && node --test .test-dist/src/__tests__/stage01-data-foundation.test.js"
   },
   "keywords": [],
   "author": {
-    "name": "Sithika Weerasinghe",
-    "email": "sithikaweerasinghe2005@gmail.com"
+    "name": "Sithika Weerasinghe"
   },
   "license": "MIT",
   "devDependencies": {
@@ -29,15 +30,20 @@
     "@electron-forge/plugin-vite": "^7.11.2",
     "@electron/fuses": "^1.8.0",
     "@types/electron-squirrel-startup": "^1.0.2",
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
     "@typescript-eslint/eslint-plugin": "^5.62.0",
     "@typescript-eslint/parser": "^5.62.0",
-    "electron": "43.2.0",
+    "@vitejs/plugin-react": "^4.3.1",
+    "electron": "43.8.13",
     "eslint": "^8.57.1",
     "eslint-plugin-import": "^2.32.0",
-    "typescript": "~4.5.4",
+    "typescript": "~5.1.6",
     "vite": "^5.4.21"
   },
   "dependencies": {
-    "electron-squirrel-startup": "^1.0.1"
+    "electron-squirrel-startup": "^1.0.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
   }
 }
