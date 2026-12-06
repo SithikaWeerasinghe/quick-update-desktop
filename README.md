@@ -44,6 +44,8 @@ Quick Update keeps one active session in `%APPDATA%\quick-update-desktop`, indep
 
 ## Clipboard and screenshot limitations
 
+See [PRIVACY.md](PRIVACY.md) for details on local storage, Clear All, and external sharing.
+
 - Each copy replaces the current clipboard item. The receiving application determines whether an image paste is accepted, and some services may resize it.
 - A contact sheet is a single labeled image. Quick Update scales images proportionally as needed and splits larger collections to stay within canvas and clipboard limits. Review original-resolution screenshots in the app’s preview.
 - Prompt and screenshots are pasted separately. Quick Update does not analyze screenshot content or read reference websites when generating a prompt.
@@ -64,3 +66,5 @@ npm run make -- --platform=win32 --arch=x64
 Electron Forge writes the Squirrel installer, full package, and release manifest to `out\make\squirrel.windows\x64`. The application uses Electron, React, TypeScript, and Vite.
 
 See [CHANGELOG.md](CHANGELOG.md) for release notes.
+
+See [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) for bundled dependency notices. Windows packages also include Electron and Chromium notices.

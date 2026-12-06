@@ -12,5 +12,16 @@
     "plugin:import/electron",
     "plugin:import/typescript"
   ],
-  "parser": "@typescript-eslint/parser"
+  "parser": "@typescript-eslint/parser",
+  "overrides": [
+    {
+      "files": [
+        "forge.config.ts",
+        "vite.*.config.ts"
+      ],
+      "rules": {
+        "import/no-unresolved": "off"
+      }
+    }
+  ]
 }

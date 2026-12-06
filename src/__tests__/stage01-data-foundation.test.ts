@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import SummaryPanel from '../components/SummaryPanel';
+import { readFileAsDataUrl } from '../utils/clipboard';
 import {
   assignAttachmentLabels,
   countCommittedScreenshots,
@@ -1572,5 +1573,25 @@ test('Phase L: Security binary header inspection rejects spoofed MIME headers an
     const loaded = await loadSession();
     assert.equal(loaded.updates.length, 1);
     assert.equal(loaded.updates[0].note, 'Pending write coordination test');
+  });
+});
+test('Oversized pasted images are rejected before allocating a FileReader', async () => {
+  await assert.rejects(
+    readFileAsDataUrl({ size: 25_000_000 } as File),
+    /clipboard size limit/,
+  );
+});
+
+test('Legacy session loading skips filenames outside the supported screenshot formats', async () => {
+  await withTempStorage(async (root) => {
+    await fs.mkdir(path.join(root, 'session-images'));
+    await fs.writeFile(path.join(root, 'session-images', 'local.txt'), 'local data');
+    await fs.writeFile(path.join(root, 'current-session.json'), JSON.stringify({
+      version: 1,
+      updates: [{ id: 'legacy', note: 'Retain this note', screenshotFile: 'local.txt' }],
+    }));
+    const loaded = await loadSession();
+    assert.equal(loaded.updates[0].note, 'Retain this note');
+    assert.equal(loaded.updates[0].screenshot, null);
   });
 });

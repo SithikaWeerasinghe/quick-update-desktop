@@ -9,6 +9,7 @@ import {
 } from 'electron';
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import started from 'electron-squirrel-startup';
 import { IPC_CHANNELS } from './ipc-channels';
 import {
@@ -53,8 +54,24 @@ if (!hasSingleInstanceLock) {
 let mainWindow: BrowserWindow | null = null;
 let isClosingSafe = false;
 
-const isFromMainWindow = (event: IpcMainEvent | IpcMainInvokeEvent): boolean =>
-  mainWindow !== null && event.sender === mainWindow.webContents;
+const rendererFile = path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`);
+const devUrl = app.isPackaged ? undefined : MAIN_WINDOW_VITE_DEV_SERVER_URL;
+const trustedUrl = new URL(devUrl || pathToFileURL(rendererFile).href);
+const isTrustedDocument = (value: string): boolean => {
+  try {
+    const url = new URL(value);
+    url.hash = '';
+    return url.href === trustedUrl.href;
+  } catch {
+    return false;
+  }
+};
+
+const isFromMainWindow = (event: IpcMainEvent | IpcMainInvokeEvent): boolean => {
+  const frame = event.senderFrame;
+  return mainWindow !== null && event.sender === mainWindow.webContents &&
+    frame !== null && frame === event.sender.mainFrame && isTrustedDocument(frame.url);
+};
 
 const CLOSE_FLUSH_TIMEOUT_MS = 1_200;
 
@@ -77,34 +94,27 @@ const createWindow = () => {
       ? { icon: path.join(process.resourcesPath, 'icon.ico') }
       : {}),
     webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      webviewTag: false,
     },
   });
 
   // Prevent unintended popup windows or external renderer navigation.
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
-    if (
-      MAIN_WINDOW_VITE_DEV_SERVER_URL &&
-      targetUrl.startsWith(MAIN_WINDOW_VITE_DEV_SERVER_URL)
-    ) {
-      return;
-    }
-    if (targetUrl.startsWith('file://')) {
-      return;
-    }
-    event.preventDefault();
+  mainWindow.webContents.session.setPermissionRequestHandler((_contents, _permission, respond) => respond(false));
+  mainWindow.webContents.session.setPermissionCheckHandler(() => false);
+  mainWindow.webContents.on('will-frame-navigate', (event) => {
+    if (!event.isMainFrame || !isTrustedDocument(event.url)) event.preventDefault();
   });
+  mainWindow.webContents.on('will-redirect', (event) => event.preventDefault());
 
-  if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
-    mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
+  if (devUrl) {
+    mainWindow.loadURL(devUrl);
   } else {
-    mainWindow.loadFile(
-      path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`),
-    );
+    mainWindow.loadFile(rendererFile);
   }
 
   if (!app.isPackaged) {
@@ -202,6 +212,10 @@ ipcMain.handle(IPC_CHANNELS.WRITE_CLIPBOARD_IMAGE, (event, dataUrl: unknown): Cl
   if (!validation.ok || typeof dataUrl !== 'string') {
     return { ok: false, error: validation.error ?? 'Invalid image payload.' };
   }
+  // The renderer exports PNG. Require dimensions that were checked before native decoding.
+  if (validation.mimeType !== 'image/png' || !validation.width || !validation.height) {
+    return { ok: false, error: 'Clipboard export requires a bounded PNG image.' };
+  }
 
   try {
     const image = nativeImage.createFromDataURL(dataUrl.trim());
@@ -230,7 +244,7 @@ ipcMain.handle(IPC_CHANNELS.WRITE_CLIPBOARD_IMAGE, (event, dataUrl: unknown): Cl
 });
 
 ipcMain.handle(IPC_CHANNELS.WRITE_CLIPBOARD_TEXT, (event, text: unknown) => {
-  if (!isFromMainWindow(event) || typeof text !== 'string') return false;
+  if (!isFromMainWindow(event) || typeof text !== 'string' || text.length > 400_000) return false;
   clipboard.writeText(text);
   return true;
 });

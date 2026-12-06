@@ -473,8 +473,8 @@ const App = () => {
       const targetId = activeTargetIdRef.current;
       void readFileAsDataUrl(image).then((dataUrl) => {
         if (captureInputEnabledRef.current) routeImageDataUrl(dataUrl, 'evidence', targetId);
-      }).catch(() => {
-        setToast('Could not read the pasted image.');
+      }).catch((error: unknown) => {
+        setToast(error instanceof Error ? error.message : 'Could not read the pasted image.');
       });
     };
 

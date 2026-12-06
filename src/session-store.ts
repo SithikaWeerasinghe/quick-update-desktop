@@ -93,7 +93,7 @@ let queue: Promise<unknown> = Promise.resolve();
 
 const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
   const result = queue.then(task, task);
-  queue = result.catch(() => undefined);
+  queue = result.catch((): undefined => undefined);
   return result;
 };
 
@@ -102,7 +102,7 @@ const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
  * Used during application shutdown so pending writes never get cut off mid-write.
  */
 export const waitForPendingSessionOperations = async (): Promise<void> => {
-  await queue.catch(() => undefined);
+  await queue.catch((): undefined => undefined);
 };
 
 const getUserDataDir = (): string => {
@@ -126,7 +126,7 @@ const tempPreferencesFilePath = () => `${preferencesFilePath()}.tmp`;
 const imagesDirPath = () => path.join(getUserDataDir(), IMAGES_DIR);
 
 const readStoredThemePreference = async (): Promise<ThemeMode | undefined> => {
-  const raw = await fs.readFile(preferencesFilePath(), 'utf8').catch(() => null);
+  const raw = await fs.readFile(preferencesFilePath(), 'utf8').catch((): null => null);
   if (!raw) return undefined;
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
@@ -164,7 +164,9 @@ const isSafeFilename = (value: unknown): value is string =>
   typeof value === 'string' &&
   value.trim().length > 0 &&
   path.basename(value) === value &&
-  !value.includes('..');
+  /^[a-z\d_-][a-z\d_.-]*\.(?:png|jpe?g|webp|gif)$/i.test(value) &&
+  !value.includes('..') &&
+  !/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])\./i.test(value);
 
 const decodeDataUrl = (value: string): { buffer: Buffer; extension: string } | null => {
   const match = DATA_URL_PATTERN.exec(value);
@@ -561,7 +563,10 @@ const readScreenshotAttachmentFromDisk = async (
   nextIndex: Map<string, string>,
 ): Promise<ScreenshotAttachment | null> => {
   const file = path.join(directory, storedShot.file);
-  const buffer = await fs.readFile(file).catch(() => null);
+  const info = await fs.lstat(file).catch((): null => null);
+  const buffer = info?.isFile() && info.size <= Math.floor(MAX_SCREENSHOT_LENGTH * 3 / 4)
+    ? await fs.readFile(file).catch((): null => null)
+    : null;
 
   if (!buffer) {
     // One missing image must not cost the user the rest of the session.
@@ -591,7 +596,7 @@ const readScreenshotAttachmentFromDisk = async (
 export const loadSession = (): Promise<SessionState> =>
   enqueue(async () => {
     const preferredTheme = await readStoredThemePreference();
-    const raw = await fs.readFile(sessionFilePath(), 'utf8').catch(() => null);
+    const raw = await fs.readFile(sessionFilePath(), 'utf8').catch((): null => null);
     if (raw === null) {
       imageIndex = new Map();
       return emptySession(preferredTheme ?? DEFAULT_THEME);
@@ -605,6 +610,7 @@ export const loadSession = (): Promise<SessionState> =>
     }
 
     const directory = imagesDirPath();
+    const imageDirectoryAvailable = (await fs.lstat(directory).catch((): null => null))?.isDirectory();
     const nextIndex = new Map<string, string>();
     const updates: Update[] = [];
 
@@ -612,7 +618,7 @@ export const loadSession = (): Promise<SessionState> =>
       const evidenceScreenshots: ScreenshotAttachment[] = [];
       const referenceScreenshots: ScreenshotAttachment[] = [];
 
-      for (const shot of storedUpdate.evidenceScreenshots) {
+      for (const shot of imageDirectoryAvailable ? storedUpdate.evidenceScreenshots : []) {
         const attachment = await readScreenshotAttachmentFromDisk(
           directory,
           shot,
@@ -622,7 +628,7 @@ export const loadSession = (): Promise<SessionState> =>
         if (attachment) evidenceScreenshots.push(attachment);
       }
 
-      for (const shot of storedUpdate.referenceScreenshots) {
+      for (const shot of imageDirectoryAvailable ? storedUpdate.referenceScreenshots : []) {
         const attachment = await readScreenshotAttachmentFromDisk(
           directory,
           shot,
@@ -738,7 +744,7 @@ const persistPayloadScreenshot = async (
 
 export const saveSession = (payload: SessionPayload): Promise<string[]> =>
   enqueue(async () => {
-    const existingRaw = await fs.readFile(sessionFilePath(), 'utf8').catch(() => null);
+    const existingRaw = await fs.readFile(sessionFilePath(), 'utf8').catch((): null => null);
     const parsedExisting = existingRaw ? parseStoredSession(existingRaw) : null;
     const storedPrefTheme = await readStoredThemePreference();
 
@@ -747,7 +753,7 @@ export const saveSession = (payload: SessionPayload): Promise<string[]> =>
       : storedPrefTheme ?? parsedExisting?.theme ?? DEFAULT_THEME;
 
     // Persist theme preference in preferences.json so it survives even when session is cleared.
-    await writeStoredThemePreference(theme).catch(() => undefined);
+    await writeStoredThemePreference(theme).catch((): undefined => undefined);
 
     // Preserve any previously saved legacy summary if the incoming payload omits `summary`
     // so legacy summaries are never silently lost when saving generated prompts.
@@ -792,6 +798,9 @@ export const saveSession = (payload: SessionPayload): Promise<string[]> =>
 
     const directory = imagesDirPath();
     await fs.mkdir(directory, { recursive: true });
+    if (!(await fs.lstat(directory)).isDirectory()) {
+      throw new Error('The screenshot storage path is not a regular directory.');
+    }
 
     // Seed `imageIndex` from disk if `saveSession` is called before `loadSession`
     // in the current process so existing images are never orphaned or lost.
@@ -891,7 +900,7 @@ export const saveSession = (payload: SessionPayload): Promise<string[]> =>
       existing
         .filter((name) => !keep.has(name))
         .map((name) =>
-          fs.rm(path.join(directory, name), { force: true }).catch(() => undefined),
+          fs.rm(path.join(directory, name), { force: true }).catch((): undefined => undefined),
         ),
     );
 
