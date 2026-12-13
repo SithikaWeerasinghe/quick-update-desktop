@@ -1,6 +1,12 @@
 # Quick Update v1.0.0 security review
 
-**Reviewed December 13, 2026. Public release remains on hold. All residual-risk acceptance decisions await owner approval.**
+**Reviewed December 13, 2026. Public distribution remains on hold pending final installer verification and clean Windows testing.**
+
+## Owner decisions — December 13, 2026
+
+- Approved the first-party MIT license for Quick Update v1.0.0.
+- Accepted the documented residual `tar` and `glob` build-tool risks for v1.0.0 only, conditional on the build mitigations below. The findings remain open. Changes to the toolchain, build inputs, or risk exposure require a new review.
+- Authorized unsigned v1.0.0 distribution once the fresh installer passes final verification and clean Windows testing. Disclose Unknown Publisher and SmartScreen limitations and respect Windows security controls and device policy.
 
 ## Scope and evidence
 
@@ -17,7 +23,7 @@ The review covers the Windows x64 desktop application, the Electron runtime, the
 - **Paths.** The Forge CLI reaches Forge Core and Core Utils, and Forge CLI, Core and other Forge plugins and makers consume the shared types and utilities. Both `@electron-forge/core-utils@8.0.1` and `@electron-forge/shared-types@8.0.1` declare `@electron/rebuild@4.2.1` (requested as `^4.2.0`) → `node-gyp@12.4.0` → `tar@7.5.24` (requested as `^7.5.4`). The lockfile resolves one affected tar copy.
 - **Shipped and reachable.** The shipped app ASAR does not contain tar or node-gyp. The production dependency graph and inspected Windows packages contain no native Node add-ons requiring a rebuild. The normal Quick Update launch, lint and test paths do not call node-gyp header extraction. Forge's packaging workflow checks for native add-ons and could reach it if an add-on or build configuration changes. node-gyp's local and downloaded header extraction uses the async API. It verifies downloaded checksums after extraction, so that verification does not protect the extraction step. Host Node 24.13.1 has native zstd.
 - **Fix.** The advisory table gives the first fixed upstream release. Resolving all currently reported tar issues requires at least 8.0.2. No compatible fixed tar version was found within node-gyp 12.4.0's declared range. npm lists node-gyp 13.2.0 with `tar ^8.0.2`, while the current Electron Rebuild release requires node-gyp 12.x. Use a compatible upstream Electron Rebuild/Forge release that takes the fixed node-gyp line, then rerun packaging and audits. The available registry versions do not establish compatibility for a forced override.
-- **Mitigation and residual risk.** The current Windows build uses the locked toolchain and has no native add-ons or user-supplied archives in its ordinary packaging inputs. A compromised build input, cache, host or future native add-on could change that exposure. Before any deferral, require a clean Windows build workspace, a dedicated standard user, trusted registries and release inputs, isolated caches, and no signing or release secrets in dependency install or package steps. Verify external archives before processing them and stop for re-review if a native rebuild or untrusted archive becomes necessary. For rows marked **Fix**, prefer a compatible upstream fix and hold public distribution if an exception is needed. Rows marked **Defer with mitigation** also require explicit owner acceptance.
+- **Mitigation and residual risk.** The current Windows build uses the locked toolchain and has no native add-ons or user-supplied archives in its ordinary packaging inputs. A compromised build input, cache, host or future native add-on could change that exposure. The v1.0.0 acceptance requires a clean Windows build workspace, a dedicated standard user, trusted registries and release inputs, isolated caches, and no signing or release secrets in dependency install or package steps. Verify external archives before processing them and stop for re-review if a native rebuild or untrusted archive becomes necessary. Compatible upstream fixes remain the preferred remediation.
 
 ### G — glob 7.2.3
 
@@ -30,11 +36,11 @@ The review covers the Windows x64 desktop application, the Electron runtime, the
 
 - **Shipped.** The affected glob is absent from the inspected app ASAR and the production dependency graph. Packager and its Universal path use `@electron/asar@4.3.4 → glob@14.0.7`, beyond the advisory's affected range.
 - **Fix.** Glob 14.0.6 is the first fixed release named by the advisory. The legacy consumers above pin glob 7 through semver ranges or transitively through rimraf. No compatible glob 7 fix was identified. Upgrade the affected parent toolchains when they support the fixed line. For lint, coordinate ESLint and TypeScript ESLint compatibility. For Squirrel, use a compatible maker/winstaller update. Avoid npm's proposed breaking maker downgrade and forced overrides.
-- **Mitigation and residual risk.** GitHub's published range includes glob 7.2.3. Installed glob 7 uses a different ignore implementation from the advisory's example, so the exact trigger in these paths remains unconfirmed. Use a release checkout and staging directory without braces, keep secrets and user session files outside the workspace, and inventory the package after generation. Unexpected contents or a reachable unsafe traversal block the release. A deferral requires owner approval.
+- **Mitigation and residual risk.** GitHub's published range includes glob 7.2.3. Installed glob 7 uses a different ignore implementation from the advisory's example, so the exact trigger in these paths remains unconfirmed. Use a release checkout and staging directory without braces, keep secrets and user session files outside the workspace, and inventory the package after generation. Unexpected contents or a reachable unsafe traversal block the release and require re-review. The v1.0.0 deferral is conditional on these mitigations.
 
 ## Individual advisories
 
-The package/path column refers to the versioned paths above. The corresponding section supplies each row's distribution status, reachable build path, mitigations and compatibility limits. “First fixed” means the advisory's upstream version, which may require changing the parent dependency. Every disposition is a recommendation awaiting owner approval.
+The package/path column refers to the versioned paths above. The corresponding section supplies each row's distribution status, reachable build path, mitigations and compatibility limits. “First fixed” means the advisory's upstream version, which may require changing the parent dependency. The dispositions describe recommended remediation. Owner acceptance of residual risk is limited to v1.0.0 and the documented mitigations.
 
 | Package and path | Severity | Advisory | Conditions and impact | First fixed | Recommended disposition |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -70,7 +76,7 @@ The privacy documentation covers local unencrypted notes and screenshot files, c
 
 The public history contains a non-no-reply author address on 11 commits. The effective local author and committer identities match the project's personal owner records. A limited scan of 147 tracked historical blobs found a placeholder in the old `.env.example` and no common token or private-key patterns. This scan has limited coverage. Configure the personal GitHub no-reply address for future repository commits and consider GitHub's private-address push protection. Any decision on historical exposure belongs to the owner. [GitHub commit email guidance](https://docs.github.com/en/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address)
 
-## Provisional unsigned Windows distribution
+## Unsigned Windows distribution for v1.0.0
 
 The December 6 candidate's Setup executable, packaged Quick Update executable and Squirrel Update executable report `NotSigned`. The existing Setup SHA-256 is `bb36b331b3689a9b936f4b8bc8312129ffc90303745763066fc18213e34fd0d2`. This identifies the older candidate and must not be reused for a rebuilt artifact.
 
@@ -88,8 +94,8 @@ For a signed release, use a trusted Authenticode signing identity in an isolated
 
 - [x] First-party MIT license prepared for Sithika Weerasinghe, with third-party notices retained separately.
 - [x] Review the full and production npm audits and document every remaining advisory and affected path.
-- [ ] Owner decision on remediation or documented exceptions for tar and glob, and the agreed build controls.
-- [ ] Owner decision on signing or provisional unsigned distribution, including expected Windows policy limitations.
+- [x] Owner accepted the documented tar and glob build-tool risks for v1.0.0, subject to the specified build mitigations.
+- [x] Owner authorized unsigned v1.0.0 distribution after final installer verification and clean Windows testing, with disclosure of Windows policy limitations.
 - [ ] Build a fresh Windows x64 installer from the approved source and record the commit and toolchain. Verify the app version, Electron version, signatures or unsigned status, first-party and third-party notices, and Squirrel manifest/package consistency. Generate the final SHA-256 and verify it against the exact installer proposed for publication.
 - [ ] Test the exact installer as a standard user on clean Windows x64. Observe Windows warnings under default policy and test install, Start-menu launch, offline capture, text and screenshot export, recovery after restart, Clear All, uninstall and reinstall. Record what remains in `%APPDATA%` and confirm the uninstall instructions.
-- [ ] Obtain release approval. Tag the tested commit and publish the exact installer, checksum file and release notes on GitHub Releases. Keep the official website download disabled until the published asset, checksum and URL are verified.
+- [ ] Confirm final public release approval after the installer passes verification and clean Windows testing. Tag the tested commit and publish the exact installer, checksum file and release notes on GitHub Releases. Keep the official website download disabled until the published asset, checksum and URL are verified.

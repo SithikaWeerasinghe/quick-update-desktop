@@ -17,7 +17,7 @@ Public downloads are on hold. Once an approved Windows x64 release is available,
 
 3. Run the installer only if your device policy permits it, then open **Quick Update** from Start. To uninstall, close Quick Update and select it under **Settings → Apps → Installed apps**. See the [privacy documentation](PRIVACY.md) for local session storage.
 
-The existing candidate is unsigned. An unsigned public build requires owner approval. Windows may display **Unknown publisher** or a SmartScreen warning, and organizational policy may block the installer. Follow your device policy. The checksum verifies the file against the release listing. Publisher identity requires separate verification. [Microsoft SmartScreen guidance](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)
+The existing candidate is unsigned. The owner has authorized an unsigned v1.0.0 release after a fresh installer passes final verification and clean Windows testing. Public distribution remains on hold. Windows may display **Unknown publisher** or a SmartScreen warning, and organizational policy may block the installer. Follow your device policy and leave Windows security protections enabled. The checksum verifies the file against the release listing. Publisher identity requires separate verification. [Microsoft SmartScreen guidance](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)
 
 v1 has no configured automatic update mechanism. Check the official GitHub release page for newer approved installers and follow the release instructions.
 
