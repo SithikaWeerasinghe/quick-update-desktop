@@ -7,3 +7,7 @@ The current session is saved in `%APPDATA%\quick-update-desktop` by default. Not
 Copy actions put data on the Windows clipboard. Windows clipboard history or sync may retain a copy, depending on your settings. Pasting into an external AI service shares the selected text or images with that service under its own privacy terms. Explicitly opening a reference link opens it in your default browser.
 
 **Clear All** deletes the active session and its local screenshot files after confirmation and retains the appearance preference. It does not securely erase deleted files or remove copies already held in the clipboard, backups, or external services.
+
+## Uninstalling
+
+Quick Update stores its session separately from the application files. Data retention after uninstall has not been verified for the v1 installer. To remove the active session before uninstalling, use **Clear All** and confirm. The appearance preference is retained by Clear All.

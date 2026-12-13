@@ -21,7 +21,11 @@ const config: ForgeConfig = {
     appCopyright: ' ',
     executableName: name,
     icon: windowsIcon,
-    extraResource: [windowsIcon, path.join(__dirname, 'THIRD-PARTY-NOTICES.txt')],
+    extraResource: [
+      windowsIcon,
+      path.join(__dirname, 'LICENSE'),
+      path.join(__dirname, 'THIRD-PARTY-NOTICES.txt'),
+    ],
     win32metadata: {
       ProductName: productName,
       FileDescription: description,

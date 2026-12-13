@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.0.0 — Initial Windows Release
+## v1.0.0 — Initial Windows Release (unreleased)
 
 **Capture faster. Communicate smarter.**
 
@@ -12,4 +12,4 @@ Quick Update brings meeting notes, evidence and reference screenshots, and websi
 - Capture, generate, and copy with keyboard shortcuts. Active sessions and appearance preferences are saved locally.
 - Run the workflow offline without an account or AI API key.
 
-The Windows x64 release candidate includes a Squirrel installer and a SHA-256 checksum. The candidate is unsigned, so Windows SmartScreen may display a warning. Paste support depends on the receiving application.
+The source targets Electron 43.9.2. The existing unsigned installer predates this update. A new Windows x64 Squirrel candidate and its SHA-256 checksum will be prepared after the outstanding security and signing decisions. v1 uses manual updates through approved GitHub releases. Paste support depends on the receiving application.
