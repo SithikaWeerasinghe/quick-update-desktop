@@ -6,16 +6,20 @@ Quick Update is a lightweight desktop utility that transforms meeting notes, scr
 
 ## Install on Windows x64
 
-1. Get `Quick-Update-1.0.0-Windows-x64-Setup.exe` and `SHA256SUMS.txt` from the same approved release candidate or GitHub Release.
-2. Compare the installer hash with the entry in `SHA256SUMS.txt` before running it.
+Public downloads are on hold. Once an approved Windows x64 release is available, follow the link from the [official website](https://quickupdate.sithikaweerasinghe.com) to [GitHub Releases](https://github.com/SithikaWeerasinghe/quick-update-desktop/releases).
+
+1. Get `Quick-Update-1.0.0-Windows-x64-Setup.exe` and `SHA256SUMS.txt` from the same tagged GitHub release.
+2. Compare the installer's SHA-256 hash with its entry in `SHA256SUMS.txt`. Stop if the file or hash is missing or the values differ.
 
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\Quick-Update-1.0.0-Windows-x64-Setup.exe
+   Get-FileHash -Algorithm SHA256 -LiteralPath '.\Quick-Update-1.0.0-Windows-x64-Setup.exe'
    ```
 
-3. Run the installer and open **Quick Update** from Start. To uninstall, close Quick Update and use **Settings → Apps → Installed apps → Quick Update → Uninstall**.
+3. Run the installer only if your device policy permits it, then open **Quick Update** from Start. To uninstall, close Quick Update and select it under **Settings → Apps → Installed apps**. See the [privacy documentation](PRIVACY.md) for local session storage.
 
-The current release candidate is unsigned. Windows SmartScreen may display a warning, and some devices may block execution by policy. Use only a trusted build and follow your device’s security policy. [Microsoft SmartScreen guidance](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)
+The existing candidate is unsigned. The owner has authorized an unsigned v1.0.0 release after a fresh installer passes final verification and clean Windows testing. Public distribution remains on hold. Windows may display **Unknown publisher** or a SmartScreen warning, and organizational policy may block the installer. Follow your device policy and leave Windows security protections enabled. The checksum verifies the file against the release listing. Publisher identity requires separate verification. [Microsoft SmartScreen guidance](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)
+
+v1 has no configured automatic update mechanism. Check the official GitHub release page for newer approved installers and follow the release instructions.
 
 ## Capture and generate a prompt
 
@@ -65,6 +69,10 @@ npm run make -- --platform=win32 --arch=x64
 
 Electron Forge writes the Squirrel installer, full package, and release manifest to `out\make\squirrel.windows\x64`. The application uses Electron, React, TypeScript, and Vite.
 
-See [CHANGELOG.md](CHANGELOG.md) for release notes.
+See [CHANGELOG.md](CHANGELOG.md) for release notes and [SECURITY-REVIEW.md](SECURITY-REVIEW.md) for the release checklist.
+
+## License
+
+Quick Update's first-party code is licensed under the [MIT License](LICENSE), copyright (c) 2026 Sithika Weerasinghe.
 
 See [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) for bundled dependency notices. Windows packages also include Electron and Chromium notices.
